@@ -159,7 +159,7 @@ for m, f_i, c, label in zip(fem_masks, f, colors, labels, strict=True):
     ax.plot(i_1d, np.real(f_i), c=c, label=label)
 ax.set_xlim(0, 8.5)
 ax.set_xlabel(r"$i_\mathrm{s1d}$ (A)")
-ax.set_ylabel(r"$f_\mathrm{M,i}$ (N)")
+ax.set_ylabel(r"$f_\mathrm{M,d}$ (N)")
 ax.legend()
 plt.show()
 
@@ -182,8 +182,8 @@ for m, f_i, c, label in zip(fem_masks, f, colors, labels, strict=True):
     ax.plot(1e6 * np.real(fem["q_M"][m]), np.real(fem["f_M"][m]), ".", c=c)
     ax.plot(1e6 * q_i, np.real(f_i), c=c, label=label)
 ax.set_xlim(0, 400)
-ax.set_xlabel(r"$q_\mathrm{M,i}$ (µm)")
-ax.set_ylabel(r"$f_\mathrm{M,i}$ (N)")
+ax.set_xlabel(r"$q_\mathrm{M,d}$ (µm)")
+ax.set_ylabel(r"$f_\mathrm{M,d}$ (N)")
 ax.legend()
 plt.show()
 
@@ -195,7 +195,7 @@ for m, psi, c, label in zip(fem_masks, psi_1, colors, labels, strict=True):
     ax.plot(1e6 * np.real(fem["q_M"][m]), 1e3 * np.real(fem["psi_s1"][m]), ".", c=c)
     ax.plot(1e6 * q_i, 1e3 * np.real(psi), c=c, label=label)
 ax.set_xlim(0, 400)
-ax.set_xlabel(r"$q_\mathrm{M,i}$ (µm)")
+ax.set_xlabel(r"$q_\mathrm{M,d}$ (µm)")
 ax.set_ylabel(r"$\psi_\mathrm{s1d}$ (mVs)")
 ax.legend()
 plt.show()
@@ -205,7 +205,7 @@ plt.show()
 # to the flux map and at constant flux linkages according to the current map. The flux
 # linkages are those of the finite-element model at a centric rotor. The pull is
 # destabilizing also at constant flux linkages, i.e., the energy is concave in the
-# displacement. Therefore, the current map represents the shifted energy
+# displacement along this line. Therefore, the current map represents the shifted energy
 # `W + k_q*abs(q_M)**2/2`, which is convex where `k_q` exceeds the stiffness of the pull
 # at constant currents.
 
@@ -220,11 +220,11 @@ fig, ax = plt.subplots()
 ax.plot(1e6 * np.real(fem["q_M"][m]), np.real(fem["f_M"][m]), ".", c="b")
 ax.plot(1e6 * q_i, np.real(f_i), c="b", label="Flux map (constant currents)")
 ax.plot(1e6 * q_i, np.real(f_psi), c="r", label="Current map (constant flux linkages)")
-ax.plot(1e6 * q_i, k_q * q_i, "--", c="m", label=r"$k_q q_\mathrm{M,i}$")
+ax.plot(1e6 * q_i, k_q * q_i, "--", c="m", label=r"$k_q q_\mathrm{M,d}$")
 ax.set_xlim(0, 400)
 ax.set_ylim(0, None)
-ax.set_xlabel(r"$q_\mathrm{M,i}$ (µm)")
-ax.set_ylabel(r"$f_\mathrm{M,i}$ (N)")
+ax.set_xlabel(r"$q_\mathrm{M,d}$ (µm)")
+ax.set_ylabel(r"$f_\mathrm{M,d}$ (N)")
 ax.legend()
 plt.show()
 
@@ -246,11 +246,11 @@ maps = (
     (1e3 * 0.5 * (L_s[:, 0, 0] + L_s[:, 1, 1]), r"$L_1$ (mH)"),
     (
         np.abs(est_par.f_M(zeros + eps_i, i_2, zeros)) / eps_i,
-        r"$|\partial f_\mathrm{M}/\partial i_\mathrm{s1}|$ (N/A)",
+        r"$|\partial f_\mathrm{M}/\partial i_\mathrm{s1d}|$ (N/A)",
     ),
     (
         1e-6 * np.real(est_par.f_M(zeros, i_2, zeros + eps_q)) / eps_q,
-        r"$\partial f_\mathrm{M,i}/\partial q_\mathrm{M,i}$ (N/µm)",
+        r"$\partial f_\mathrm{M,d}/\partial q_\mathrm{M,d}$ (N/µm)",
     ),
 )
 for z, zlabel in maps:

@@ -187,16 +187,17 @@ class BearinglessSynchronousMachinePars(BearinglessMagneticModel):
 
     The four-pole rotor produces the torque with the four-pole field (`h = 2`) and
     the radial force with the two-pole field (`h = 1`). Linear magnetics are
-    assumed. The flux linkages are `psi_s = L_s(q_M)*i_s`, where the inductance
-    matrix depends linearly on the rotor displacement via the radial force constants::
+    assumed. The flux linkages are `psi_s = L_s(q_M)*i_s`, where `psi_s` and
+    `i_s = [i_s1d, i_s1q, i_s2d, i_s2q]` are real vectors, and the inductance matrix
+    depends linearly on the rotor displacement `q_M = q_d + 1j*q_q` via the radial force
+    constants::
 
         L_s = [[L_1*I, L_21.T], [L_21, diag(L_d, L_q)]]
-        L_21 = [[m_d*q_i, -m_d*q_j], [m_q*q_j, m_q*q_i]]
+        L_21 = [[m_d*q_d, -m_d*q_q], [m_q*q_q, m_q*q_d]]
 
-    The corresponding radial force is `f_M = 1.5*i_s.T*(dL_s/dq_M)*i_s`, i.e.::
+    The corresponding radial force is::
 
-        f_i = 3*(m_d*i_2d*i_1d + m_q*i_2q*i_1q)
-        f_j = 3*(m_q*i_2q*i_1d - m_d*i_2d*i_1q)
+        f_M = 3*k*conj(i_s1)    k = m_d*i_s2d + 1j*m_q*i_s2q
 
     Parameters
     ----------

@@ -1,6 +1,6 @@
 # Gradient-Network Magnetic Maps
 
-This document describes the {mod}`motulator_bearingless.gradnet` module, which corresponds to {mod}`motulator.drive.gradnet`. As in *motulator*, the magnetic maps are gradient networks {cite}`Li2026`, {cite}`Cha2025`: the machine model uses the energy-based current map and the control system the co-energy-based flux map. The networks are evaluated with NumPy. They are trained on the finite-element data of {doc}`fem`.
+This document describes the {mod}`motulator_bearingless.gradnet` module, which corresponds to {mod}`motulator.drive.gradnet`. It implements the magnetic maps of {doc}`model` as gradient networks {cite}`Li2026`, {cite}`Cha2025`: as in *motulator*, the machine model uses the energy-based current map and the control system the co-energy-based flux map. The networks are evaluated with NumPy. They are trained on the finite-element data of {doc}`fem`.
 
 ## Network
 
@@ -17,40 +17,16 @@ with the positive semidefinite diagonal matrix $\mathbf{A}_0$. Its Jacobian is s
 
 ## Current Map
 
-The current map of the machine model follows from the magnetic energy
+{class}`motulator_bearingless.gradnet.CurrentMap` gives the currents and the radial force {eq}`energy_map` as functions of the flux linkages and the displacement. {class}`motulator_bearingless.gradnet.CurrentMapWithHarmonics` also has the periodic features $\exp(\jj k\thetaM)$ of the rotor angle as inputs, and the corresponding outputs give the last term of {eq}`torque`. Since the period of the energy is $60^\circ$, see {ref}`machine_symmetries`, $k = 6$ is the fundamental order. Unlike in *motulator*, there can be several orders. The trained network has $k = 6$ and $k = 36$, since the slot harmonics of the 36-slot stator dominate the torque ripple. The orders and the type of the map are saved with the network, see {class}`motulator_bearingless.gradnet.GradNetFunction`.
 
-```{math}
----
-label: energy_map
----
-    \ish{h} = \frac{1}{3}\frac{\partial W}{\partial\psish{h}} \qquad \fM = -\frac{\partial W}{\partial\qM}
-```
-
-and it needs no iteration. The input of {class}`motulator_bearingless.gradnet.CurrentMap` consists of the flux linkages and the displacement. {class}`motulator_bearingless.gradnet.CurrentMapWithHarmonics` also has the periodic features $\exp(\jj k\thetaM)$ of the rotor angle as inputs, and the corresponding outputs give the last term of {eq}`torque`. The period of the maps is $60^\circ$, so that $k = 6$ is the fundamental order. Unlike in *motulator*, there can be several orders. The trained network has $k = 6$ and $k = 36$, since the slot harmonics of the 36-slot stator dominate the torque ripple. The orders and the type of the map are saved with the network, see {class}`motulator_bearingless.gradnet.GradNetFunction`.
-
-The energy is convex in the flux linkages. Checks of the finite-element model at selected operating points indicate that the unbalanced magnetic pull is destabilizing also at constant flux linkages, so that the energy is concave in the displacement, see {doc}`fem`. Therefore, the network approximates the shifted energy $W + k_q|\qM|^2/2$ by a convex function. At a constant rotor angle and with a positive definite incremental inductance matrix, the Schur complement of the Hessian of the shifted energy is $k_q\mathbf{I} - \partial\fM/\partial\qM$, where the derivative is taken at constant currents. The shifted energy is thus jointly convex where this matrix is positive semidefinite, i.e., where $k_q$ exceeds the stiffness of the pull at constant currents, see the example {doc}`examples/plot_3kw_bsyrm_gradnet_maps`. The chosen $k_q$ covers almost all of the data, see {doc}`fem`. Where it does not, the convex network cannot represent the local curvature of the energy exactly.
+The local concavity of the energy in the displacement at the checked operating points, see {ref}`energy_coenergy`, motivates a shift: the network approximates the shifted energy $W + k_q|\qM|^2/2$ by a convex function. At a constant rotor angle and with a positive definite incremental inductance matrix, the Schur complement of the Hessian of the shifted energy is $k_q\mathbf{I} - \mathbf{K}$, where the stiffness matrix $\mathbf{K}$ of the pull is the Jacobian matrix of $[f_\mathrm{M,d}, f_\mathrm{M,q}]^\T$ with respect to $[q_\mathrm{M,d}, q_\mathrm{M,q}]^\T$ at constant currents. The shifted energy is thus jointly convex where this matrix is positive semidefinite, i.e., where $k_q$ is at least the largest eigenvalue of $\mathbf{K}$, see the example {doc}`examples/plot_3kw_bsyrm_gradnet_maps`. The chosen $k_q$ covers almost all of the data, see {doc}`fem`. Where it does not, the convex network cannot represent the local curvature of the energy exactly.
 
 ## Flux Map
 
-The flux map of the control system follows from the co-energy
-
-```{math}
----
-label: coenergy_map
----
-    \psish{h} = \frac{1}{3}\frac{\partial W_\mathrm{c}}{\partial\ish{h}} \qquad \fM = \frac{\partial W_\mathrm{c}}{\partial\qM}
-```
-
-The network represents a convex co-energy. The co-energy of the finite-element model is jointly convex in the currents and the displacement at the points checked, see {doc}`fem`. {class}`motulator_bearingless.gradnet.FluxMap` gives the flux linkages, the force, and their Jacobian as functions of the currents and the displacement, which is what the controller needs. The network is trained without the rotor angle on the same data. It is thus a weighted least-squares fit over the rotor angle, which approximates the average over the angle, the weights depending on the magnitudes of the two-pole output and the force. The linear term of the currents has a lower bound of 2 mH, which represents the leakage inductance remaining in deep saturation and keeps the map invertible also outside the range of the data.
+{class}`motulator_bearingless.gradnet.FluxMap` gives the flux linkages, the radial force {eq}`coenergy_map`, and their Jacobian as functions of the currents and the displacement, which is what the controller needs. The network represents a convex co-energy, see {ref}`energy_coenergy`. It is trained without the rotor angle on the same data. It is thus a weighted least-squares fit over the rotor angle, which approximates the average over the angle, the weights depending on the magnitudes of the two-pole output and the force. The linear term of the currents has a lower bound of 2 mH, which represents the leakage inductance remaining in deep saturation and keeps the map invertible also outside the range of the data.
 
 The current maps and the flux map are trained separately, so that the flux map is not the exact inverse of a current map. In the simulations, their mismatch is a model error of the controller, in addition to the omitted spatial harmonics.
 
 ## Symmetries
 
-The state function of a four-pole rotor in a symmetrical six-phase stator without zero-sequence currents is periodic in the rotor angle with the period of $60^\circ$, and it is invariant under the group of 16 elements generated by
-
-- reversal of the currents or flux linkages, $(-\ish{1}, -\ish{2}, \qM, \thetaM)$,
-- mirroring about the d-axis, $(\ish{1}^*, \ish{2}^*, \qM^*, -\thetaM)$, and
-- turning the rotor by $90^\circ$ and the stator by $60^\circ$ in the opposite direction, $(-\jj\ish{1}, -\ish{2}, -\jj\qM, \thetaM + 30^\circ)$.
-
-The output of the network is averaged over the group, see {func}`motulator_bearingless.gradnet.symmetry_group`. Hence, the symmetries hold by construction, e.g., there is no force at a centric rotor without the two-pole current. This averaging generalizes the symmetrization about the d-axis of {cite}`Li2026` to the bearingless machine.
+The output of the network is averaged over the symmetry group of the machine, see {ref}`machine_symmetries` and {func}`motulator_bearingless.gradnet.symmetry_group`. Hence, the symmetries hold by construction, regardless of the training data. This averaging generalizes the symmetrization about the d-axis of {cite}`Li2026` to the bearingless machine.
