@@ -4,7 +4,7 @@ This document describes the control methods of the {mod}`motulator_bearingless.c
 
 ## Direct Force Control
 
-The {class}`motulator_bearingless.control.DirectForceController` class implements the feedback-linearizing controller of {cite}`Das2026`. The magnetic model of the controller is given by the parameters, either the constant parameters or a flux map without the rotor angle, see {doc}`gradnet`. The voltage reference is
+The {class}`motulator_bearingless.control.DirectForceController` class implements the feedback-linearizing controller of {cite}`Das2026`. The magnetic model of the controller is given by the parameters, either the constant parameters or a flux map without the rotor angle, see {ref}`magnetic_model`. The voltage reference is
 
 ```{math}
 ---
@@ -18,16 +18,16 @@ where the control inputs $\mathbf{e}_1$ and $\mathbf{e}_2$ linearize the dynamic
 
 ### Radial Force
 
-With the voltage reference {eq}`voltage_reference` and an accurate model, the force dynamics in rotor coordinates are
+With the voltage reference {eq}`voltage_reference` and an accurate magnetic model without the rotor angle, the force dynamics in rotor coordinates are
 
 ```{math}
 ---
 label: force_derivative
 ---
-    \frac{\D\fM}{\D t} = -3\mathbf{G}_1\mathbf{e}_1 - 3\mathbf{G}_2\mathbf{e}_2 + \frac{\partial\fM}{\partial\qM}\frac{\D\qM}{\D t}
+    \frac{\D\fM}{\D t} = -3\mathbf{G}_1\mathbf{e}_1 - 3\mathbf{G}_2\mathbf{e}_2 + \mathbf{K}_\psi\frac{\D\qM}{\D t}
 ```
 
-where $\mathbf{G}_h$ is the transpose of the sensitivity of the current of the plane $h$ to the displacement, and the sensitivities are evaluated at constant flux linkages. The control law neglects the cross term $-3\mathbf{G}_2\mathbf{e}_2$, i.e., the planes are assumed to be decoupled in the control design, while the machine model includes the couplings. The cross term does not vanish even at a centric rotor with linear magnetics, since $\mathbf{G}_2$ is proportional to the two-pole current. Hence, a flux or torque transient of the four-pole plane disturbs the force. The control law is designed in stator coordinates, where the force reference and the disturbances are constant in the steady state. The closed-loop dynamics become
+where $\fM$, $\mathbf{e}_h$, and $\qM$ are written as real vectors of their real and imaginary parts, e.g., $[f_\mathrm{M,d}, f_\mathrm{M,q}]^\T$ for the force. Here $\mathbf{G}_h$ is the transpose of the Jacobian matrix of $[i_{\mathrm{s}h\mathrm{d}}, i_{\mathrm{s}h\mathrm{q}}]^\T$ with respect to $[q_\mathrm{M,d}, q_\mathrm{M,q}]^\T$, and the stiffness matrix $\mathbf{K}_\psi$ of the pull is the Jacobian matrix of $[f_\mathrm{M,d}, f_\mathrm{M,q}]^\T$ with respect to $[q_\mathrm{M,d}, q_\mathrm{M,q}]^\T$, both at constant flux linkages. The control law neglects the cross term $-3\mathbf{G}_2\mathbf{e}_2$, i.e., the planes are assumed to be decoupled in the control design, while the machine model includes the couplings. The cross term does not vanish even at a centric rotor with linear magnetics, since $\mathbf{G}_2$ is proportional to the two-pole current. Hence, a flux or torque transient of the four-pole plane disturbs the force. The control law is designed in stator coordinates, where the force reference and the disturbances are constant in the steady state. The closed-loop dynamics become
 
 ```{math}
 ---

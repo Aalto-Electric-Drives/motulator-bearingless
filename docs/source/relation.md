@@ -51,31 +51,7 @@ In *motulator-multiphase*, the CM is a three-phase machine whose sets are connec
 
 ### Bearingless Machine Model
 
-The four-pole rotor produces the torque with the four-pole plane ($h = 2$) and the radial force with the two-pole plane ($h = 1$). With linear magnetics, the flux linkages in rotor coordinates are $\boldsymbol{\uppsi}_\mathrm{s} = \mathbf{L}_\mathrm{s}(\mathbf{q}_\mathrm{M})\mathbf{i}_\mathrm{s}$, where $\mathbf{i}_\mathrm{s} = [i_\mathrm{s1d}, i_\mathrm{s1q}, i_\mathrm{s2d}, i_\mathrm{s2q}]^\T$, $\mathbf{q}_\mathrm{M} = [q_i, q_j]^\T$, and the inductance matrix is {cite}`Sok2019`, {cite}`Das2026`
-
-```{math}
----
-label: inductance_matrix
----
-    \mathbf{L}_\mathrm{s} = \begin{bmatrix} L_1\mathbf{I} & \mathbf{L}_{21}^\T \\ \mathbf{L}_{21} & \operatorname{diag}(L_\mathrm{d}, L_\mathrm{q}) \end{bmatrix} \qquad \mathbf{L}_{21} = \begin{bmatrix} m_\mathrm{d} q_i & -m_\mathrm{d} q_j \\ m_\mathrm{q} q_j & m_\mathrm{q} q_i \end{bmatrix}
-```
-
-Here $L_1$ is the inductance of the two-pole plane, isotropic for the four-pole rotor, $L_\mathrm{d}$ and $L_\mathrm{q}$ are the inductances of the four-pole plane, and $m_\mathrm{d}$ and $m_\mathrm{q}$ are the radial force constants. The radial force is $\mathbf{f}_\mathrm{M} = \frac{3}{2}\mathbf{i}_\mathrm{s}^\T(\partial\mathbf{L}_\mathrm{s}/\partial\mathbf{q}_\mathrm{M})\mathbf{i}_\mathrm{s}$, which can be written in the complex form
-
-```{math}
----
-label: force_complex
----
-    \mathbf{f}_\mathrm{M} = 3\mathbf{k}\,\mathbf{i}^*_\mathrm{s1} \qquad \mathbf{k} = m_\mathrm{d}i_\mathrm{s2d} + \jj m_\mathrm{q}i_\mathrm{s2q}
-```
-
-The force is bilinear in the currents of the two planes, and it does not depend explicitly on the displacement, since $\mathbf{L}_\mathrm{s}$ is linear in $\mathbf{q}_\mathrm{M}$. The torque is $\tau_\mathrm{M} = 3\operatorname{Im}\{\mathbf{i}_\mathrm{s1}\boldsymbol{\uppsi}^*_\mathrm{s1}\} + 6\operatorname{Im}\{\mathbf{i}_\mathrm{s2}\boldsymbol{\uppsi}^*_\mathrm{s2}\} + \operatorname{Im}\{\mathbf{q}_\mathrm{M}\mathbf{f}^*_\mathrm{M}\}$, and the voltage equations of the planes are
-
-```{math}
-    \frac{\D\boldsymbol{\uppsi}_\mathrm{s1}}{\D t} = \mathbf{u}_\mathrm{s1} - R_\mathrm{s}\mathbf{i}_\mathrm{s1} - \jj\omega_\mathrm{M}\boldsymbol{\uppsi}_\mathrm{s1} \qquad \frac{\D\boldsymbol{\uppsi}_\mathrm{s2}}{\D t} = \mathbf{u}_\mathrm{s2} - R_\mathrm{s}\mathbf{i}_\mathrm{s2} - \jj 2\omega_\mathrm{M}\boldsymbol{\uppsi}_\mathrm{s2}
-```
-
-A force that is constant in stator coordinates results from a two-pole field rotating at the electrical angular speed $2\omega_\mathrm{M}$ in stator coordinates, i.e., at the same speed as the four-pole field. Hence, the force-producing two-pole quantities rotate at $\omega_\mathrm{M}$ in their own rotor coordinates.
+The four-pole rotor produces the torque with the four-pole plane ($h = 2$) and the radial force with the two-pole plane ($h = 1$), see {doc}`model`. With linear magnetics, the flux linkages in rotor coordinates are $\boldsymbol{\uppsi}_\mathrm{s} = \mathbf{L}_\mathrm{s}(\mathbf{q}_\mathrm{M})\mathbf{i}_\mathrm{s}$ with the inductance matrix {eq}`inductance_matrix`, and the radial force {eq}`force_complex` is bilinear in the currents of the two planes. A force that is constant in stator coordinates results from a two-pole field rotating at the electrical angular speed $2\omega_\mathrm{M}$ in stator coordinates, i.e., at the same speed as the four-pole field. Hence, the force-producing two-pole quantities rotate at $\omega_\mathrm{M}$ in their own rotor coordinates.
 
 ### Relation of the Models
 
