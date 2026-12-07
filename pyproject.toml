@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "motulator-bearingless"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
-    "motulator>=0.27.0,<0.28",
-    "motulator-multiphase>=0.1.4,<0.2",
+    "motulator>=0.28.0,<0.29",
+    "motulator-multiphase>=0.1.5,<0.2",
     "numpy",
     "matplotlib",
 ]
