@@ -25,7 +25,7 @@ repos:
     hooks:
       - id: pyright
         exclude: ^fem/  # Needs FEMM and PyTorch, not in the include list of pyproject.toml
-        additional_dependencies: ["motulator>=0.30,<0.31", "motulator-multiphase>=0.1.7,<0.2", numpy, scipy, matplotlib, pytest]
+        additional_dependencies: ["motulator>=0.31,<0.32", "motulator-multiphase>=0.1.8,<0.2", numpy, scipy, matplotlib, pytest]
         args:
         - --venvpath=./.venv
 
