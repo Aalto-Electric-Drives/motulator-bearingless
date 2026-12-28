@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from motulator.drive.gradnet import GradNetFunction as BaseFunction
+from scipy.optimize import root
 
 from motulator_bearingless import control, utils
 from motulator_bearingless import gradnet as gn
@@ -272,24 +273,25 @@ def test_flux_map_jacobians(control_par) -> None:
     assert par.df_dq(I_1, I_2, Q_M) == pytest.approx(K, rel=1e-4, abs=tol_K)
 
 
-def test_flux_map_scalar_changed_in_place() -> None:
-    """A zero-dimensional input changed in place gives a new result."""
-    flux_map = gn.FluxMap(random_net("flux_map"))
-    i_s1 = np.array(I_1)
-    flux_map(i_s1, I_2, Q_M)
-    i_s1[...] = 2 * I_1
-    psi_1, _, f = flux_map(i_s1, I_2, Q_M)
-    psi_1_ref, _, f_ref = gn.FluxMap(random_net("flux_map"))(2 * I_1, I_2, Q_M)
-    assert psi_1 == pytest.approx(psi_1_ref)
-    assert f == pytest.approx(f_ref)
+def invert_flux_map(par, psi_s_dq: complex) -> complex:
+    """Current of the equivalent machine of motulator, solved from its flux map."""
+
+    def error(x):
+        err = complex(par.psi_s_dq(x[0] + 1j * x[1])) - psi_s_dq
+        return [err.real, err.imag]
+
+    L = par.incr_ind_mat(0j)
+    x0 = [psi_s_dq.real / L[0, 0], psi_s_dq.imag / L[1, 1]]
+    sol = root(error, x0, jac=lambda x: par.incr_ind_mat(x[0] + 1j * x[1]))
+    return complex(sol.x[0], sol.x[1])
 
 
 def test_flux_map_inverse(control_par) -> None:
-    """The four-pole flux map is inverted by the equivalent machine of motulator."""
+    """The four-pole flux map of the equivalent machine of motulator is invertible."""
     par = utils.fourpole_pars(control_par)
     for i_s_dq in 2 * I_2 * np.array([0.1, 1.0, 2.5]):
         psi_s_dq = complex(par.psi_s_dq(i_s_dq))
-        assert par.iterate_i_s_dq(psi_s_dq) == pytest.approx(i_s_dq, rel=1e-6)
+        assert invert_flux_map(par, psi_s_dq) == pytest.approx(i_s_dq, rel=1e-6)
     # The machine model needs the current map
     with pytest.raises(ValueError):
         control_par.i_s(PSI_1, PSI_2, Q_M)
@@ -329,12 +331,11 @@ def test_pickle(machine_par, control_par) -> None:
 # %%
 # Trained networks
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-MODELS = EXAMPLES / "trained_models"
 
 
 def trained_flux_par() -> system.SaturatedBearinglessSynchronousMachinePars:
     """Machine parameters with the trained flux map."""
-    fcn = gn.load_gradnet(MODELS / "bsyrm_fem_flux_map_softmax_d128.npz")
+    fcn = gn.load_gradnet(utils.example_data("bsyrm_fem_flux_map_softmax_d128.npz"))
     return system.SaturatedBearinglessSynchronousMachinePars(
         0.215, psi_s_fcn=gn.FluxMap(fcn)
     )
@@ -343,11 +344,13 @@ def trained_flux_par() -> system.SaturatedBearinglessSynchronousMachinePars:
 def trained_current_par(harmonics: bool) -> utils.BaseBearinglessMachinePars:
     """Machine parameters with a trained current map."""
     if harmonics:
-        fcn = gn.load_gradnet(MODELS / "bsyrm_fem_curr_map_harm_softmax_d128.npz")
+        fcn = gn.load_gradnet(
+            utils.example_data("bsyrm_fem_curr_map_harm_softmax_d128.npz")
+        )
         return system.SpatialSaturatedBearinglessSynchronousMachinePars(
             0.215, gn.CurrentMapWithHarmonics(fcn)
         )
-    fcn = gn.load_gradnet(MODELS / "bsyrm_fem_curr_map_softmax_d64.npz")
+    fcn = gn.load_gradnet(utils.example_data("bsyrm_fem_curr_map_softmax_d64.npz"))
     return system.SaturatedBearinglessSynchronousMachinePars(
         0.215, i_s_fcn=gn.CurrentMap(fcn)
     )
@@ -397,7 +400,7 @@ def test_trained_flux_map_is_invertible() -> None:
     """The four-pole flux map can be inverted also outside the range of the data."""
     par = utils.fourpole_pars(trained_flux_par())
     for psi_s_dq in (0.15j, 0.4j, 0.8j, 1.0 + 0j, 0.5 + 0.5j):
-        i_s_dq = par.iterate_i_s_dq(psi_s_dq)
+        i_s_dq = invert_flux_map(par, psi_s_dq)
         assert par.psi_s_dq(i_s_dq) == pytest.approx(psi_s_dq, abs=1e-6)
 
 
@@ -419,9 +422,11 @@ def _simulate(par_machine, par_ctrl, t_stop: float):
         w_M=system.Sensor(), theta_M=system.Sensor()
     )
     mdl = system.BearinglessDrive(machine, mechanics, radial, converter, sensors)
-    cfg = control.DirectForceControllerCfg(i_s_max=25.5, psi_s_min=0.4)
+    reference_gen = control.ReferenceGenerator(
+        utils.fourpole_pars(par_ctrl), i_s_max=51, psi_s_min=0.4
+    )
     ctrl = control.DirectForceControlSystem(
-        control.DirectForceController(par_ctrl, cfg)
+        control.DirectForceController(par_ctrl, reference_gen)
     )
     ctrl.set_torque_ref(lambda t: 0.0)
     ctrl.set_force_ref(lambda t: (t > 0.5 * t_stop) * 100 + 0j)

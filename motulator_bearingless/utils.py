@@ -3,7 +3,7 @@ Utilities for six-phase bearingless machine drives.
 
 The utilities include the machine parameters and the magnetic models [#Das2026]_,
 [#Sok2019]_, the vector-space decomposition of the six-phase winding [#Ahm2023]_, and
-plotting functions. The base-value classes and the plot style of motulator are
+plotting functions. The base-value classes and the plot style of *motulator* are
 re-exported for convenience.
 
 References
@@ -30,6 +30,7 @@ from typing import Any, Protocol
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axes import Axes
 from motulator.common.model import SimulationResults
 from motulator.common.utils import BaseValues, NominalValues, complex2abc, set_style
 from motulator.drive.model import (
@@ -37,13 +38,8 @@ from motulator.drive.model import (
     SynchronousMachinePars,
 )
 from motulator.drive.utils import MachineCharacteristics
+from motulator.drive.utils import plot as plot_drive
 from motulator_multiphase.utils import to_parallel
-
-from motulator_bearingless._helpers import (
-    configure_axes,
-    save_and_show,
-    setup_time_series_plot,
-)
 
 __all__ = [
     "ALPHA",
@@ -51,7 +47,7 @@ __all__ = [
     "J_M",
     "BaseBearinglessMachinePars",
     "BaseValues",
-    "BearinglessMagneticModel",
+    "BaseBearinglessMachineControlPars",
     "BearinglessSynchronousMachinePars",
     "FluxMapFcn",
     "MachineCharacteristics",
@@ -59,6 +55,7 @@ __all__ = [
     "SaturatedBearinglessSynchronousMachinePars",
     "SpatialSaturatedBearinglessSynchronousMachinePars",
     "c2v",
+    "example_data",
     "fourpole_pars",
     "inv_vsd",
     "plot",
@@ -148,7 +145,7 @@ class BaseBearinglessMachinePars(Protocol):
         ...
 
 
-class BearinglessMagneticModel(BaseBearinglessMachinePars, Protocol):
+class BaseBearinglessMachineControlPars(BaseBearinglessMachinePars, Protocol):
     """
     Base class for the machine parameters, as used by the control system.
 
@@ -181,7 +178,7 @@ class BearinglessMagneticModel(BaseBearinglessMachinePars, Protocol):
 
 
 @dataclass
-class BearinglessSynchronousMachinePars(BearinglessMagneticModel):
+class BearinglessSynchronousMachinePars(BaseBearinglessMachineControlPars):
     """
     Constant parameters of a six-phase bearingless synchronous machine.
 
@@ -336,7 +333,7 @@ class FluxMapFcn(Protocol):
 
 
 @dataclass
-class SaturatedBearinglessSynchronousMachinePars(BearinglessMagneticModel):
+class SaturatedBearinglessSynchronousMachinePars(BaseBearinglessMachineControlPars):
     """
     Parameters of a saturated bearingless synchronous machine.
 
@@ -481,7 +478,7 @@ class SpatialSaturatedBearinglessSynchronousMachinePars(BaseBearinglessMachinePa
 class _FourPoleSlice:
     """Flux map of the four-pole plane at zero two-pole current and a centric rotor."""
 
-    def __init__(self, par: BearinglessMagneticModel) -> None:
+    def __init__(self, par: BaseBearinglessMachineControlPars) -> None:
         self.par = par
 
     def __call__(self, i_s_dq: Any) -> Any:
@@ -496,7 +493,7 @@ class _FourPoleSlice:
 
 
 def fourpole_pars(
-    par: BearinglessMagneticModel,
+    par: BaseBearinglessMachineControlPars,
 ) -> SynchronousMachinePars | SaturatedSynchronousMachinePars:
     """
     Parameters of the four-pole plane as an equivalent three-phase machine.
@@ -505,14 +502,13 @@ def fourpole_pars(
     machine with two pole pairs, whose two three-phase sets are connected in parallel:
     the voltage and the flux linkage of the equivalent machine are those of the plane,
     while its current is twice the current of the plane, i.e., the sum of the set
-    currents. Hence, the resistance and the inductances of the plane are halved, cf.
-    the common mode of multi-three-phase machines in `motulator_multiphase`. The
+    currents. Hence, the resistance and the inductances of the plane are halved. The
     equivalent machine produces the total torque `6*Im(i_s2*conj(psi_s2))`. The
     coupling of the planes via the rotor displacement is omitted.
 
     Parameters
     ----------
-    par : BearinglessMagneticModel
+    par : BaseBearinglessMachineControlPars
         Magnetic model. A saturated model is sliced at zero two-pole current and at a
         centric rotor.
 
@@ -540,7 +536,7 @@ def fourpole_pars(
             n_p=2, R_s=par.R_s, L_d=par.L_d, L_q=par.L_q, psi_f=0.0
         )
     else:
-        # The currents are computed from the flux map by motulator, if needed
+        # The control methods need only the flux map
         par_set = SaturatedSynchronousMachinePars(
             n_p=2, R_s=par.R_s, psi_s_dq_fcn=_FourPoleSlice(par)
         )
@@ -651,52 +647,8 @@ def sixphase_currents(i_c_ab: Any) -> np.ndarray:
 
 
 # %%
-def _plot_speeds(ax, ctrl, mdl, base: BaseValues) -> None:
-    if hasattr(ctrl.ref, "w_M") and np.any(ctrl.ref.w_M):
-        ax.plot(
-            ctrl.t,
-            ctrl.ref.w_M / base.w_M,
-            "--",
-            ds="steps-post",
-            label=r"$\omega_\mathrm{M}^\mathrm{ref}$",
-        )
-    ax.plot(mdl.t, mdl.machine.w_M / base.w_M, label=r"$\omega_\mathrm{M}$")
-    ax.plot(
-        ctrl.t,
-        ctrl.fbk.w_M / base.w_M,
-        ds="steps-post",
-        label=r"$\hat{\omega}_\mathrm{M}$",
-    )
-    ax.legend(loc="lower right")
-
-
-def _plot_torques(ax, ctrl, mdl, base: BaseValues) -> None:
-    if hasattr(ctrl.ref, "tau_M") and np.any(ctrl.ref.tau_M):
-        ax.plot(
-            ctrl.t,
-            ctrl.ref.tau_M / base.tau,
-            "--",
-            ds="steps-post",
-            label=r"$\tau_\mathrm{M}^\mathrm{ref}$",
-        )
-    ax.plot(mdl.t, mdl.machine.tau_M / base.tau, label=r"$\tau_\mathrm{M}$")
-    ax.plot(
-        ctrl.t,
-        ctrl.fbk.tau_M / base.tau,
-        ds="steps-post",
-        label=r"$\hat{\tau}_\mathrm{M}$",
-    )
-    if hasattr(mdl.mechanics, "tau_L_tot"):
-        ax.plot(
-            mdl.t,
-            mdl.mechanics.tau_L_tot / base.tau,
-            ":",
-            label=r"$\tau_\mathrm{L}^\mathrm{tot}$",
-        )
-    ax.legend(loc="best", ncols=2)
-
-
 def _plot_flux_linkages(ax, ctrl, mdl, base: BaseValues) -> None:
+    """Plot the magnitudes of the flux linkages of the planes."""
     ax.plot(
         ctrl.t,
         ctrl.ref.psi_s / base.psi,
@@ -719,12 +671,13 @@ def _plot_flux_linkages(ax, ctrl, mdl, base: BaseValues) -> None:
         "-.",
         label=r"$\psi_\mathrm{s1}$",
     )
-    ax.legend(loc="best", ncols=2)
+    ax.legend(ncols=2)
     _, ymax = ax.get_ylim()
     ax.set_ylim(0, ymax)
 
 
 def _plot_forces(ax, ctrl, mdl, base: BaseValues) -> None:
+    """Plot the radial force (N)."""
     ax.plot(
         ctrl.t,
         ctrl.ref.f_M_ab.real,
@@ -755,10 +708,11 @@ def _plot_forces(ax, ctrl, mdl, base: BaseValues) -> None:
         ds="steps-post",
         label=r"$\hat{f}_\mathrm{M,j}$",
     )
-    ax.legend(loc="best", ncols=3)
+    ax.legend(ncols=3)
 
 
-def _plot_currents(ax, ctrl, base: BaseValues) -> None:
+def _plot_currents(ax, ctrl, mdl, base: BaseValues) -> None:
+    """Plot the currents of the planes in the controller coordinates."""
     ax.plot(
         ctrl.t, ctrl.fbk.i_s2.real / base.i, ds="steps-post", label=r"$i_\mathrm{s2d}$"
     )
@@ -777,10 +731,11 @@ def _plot_currents(ax, ctrl, base: BaseValues) -> None:
         ds="steps-post",
         label=r"$10\,i_\mathrm{s1q}$",
     )
-    ax.legend(loc="best", ncols=2)
+    ax.legend(ncols=2)
 
 
-def _plot_displacements(ax, ctrl, mdl) -> None:
+def _plot_displacements(ax, ctrl, mdl, base: BaseValues) -> None:
+    """Plot the rotor displacement (µm)."""
     if np.any(ctrl.ref.q_M_ab):
         ax.plot(
             ctrl.t,
@@ -798,7 +753,7 @@ def _plot_displacements(ax, ctrl, mdl) -> None:
         )
     ax.plot(mdl.t, 1e6 * mdl.machine.q_M_ab.real, label=r"$q_\mathrm{M,i}$")
     ax.plot(mdl.t, 1e6 * mdl.machine.q_M_ab.imag, label=r"$q_\mathrm{M,j}$")
-    ax.legend(loc="best", ncols=2)
+    ax.legend(ncols=2)
 
 
 def plot(
@@ -806,126 +761,129 @@ def plot(
     base: BaseValues | None = None,
     subplots: list[str] | None = None,
     t_lims: tuple[float, float] | None = None,
-    t_ticks: Any = None,
-    y_lims: Sequence[tuple[float, float] | None] | None = None,
-    y_ticks: Sequence[Any] | None = None,
-    latex: bool = False,
-    save_path: str | Path | None = None,
-    **savefig_kwargs,
-) -> None:
+    axes: Sequence[Axes] | None = None,
+) -> list[Axes]:
     """
-    Plot the simulation results of a bearingless machine drive.
+    Plot the drive signals in selectable subplots.
 
     Parameters
     ----------
-    res : SimulationResults
+    res : ~motulator.common.model.SimulationResults
         Simulation results.
-    base : BaseValues, optional
-        Base values for scaling the electrical waveforms. If not given, the waveforms
-        are plotted in SI units. Forces and displacements are always in SI units.
+    base : ~motulator.drive.utils.BaseValues, optional
+        Base values for scaling the waveforms. If not given, the waveforms are plotted
+        in SI units. Forces and displacements are always in SI units.
     subplots : list[str], optional
-        Subplots to include. Valid names: "speed", "torque", "flux", "force",
-        "current", "displacement". Defaults to all but "displacement".
+        List of subplot names to include. Valid names: "speed", "torque", "flux",
+        "force", "current", "displacement". Defaults to all but "displacement".
     t_lims : tuple[float, float], optional
-        Time axis limits.
-    t_ticks : ArrayLike, optional
-        Time axis tick locations.
-    y_lims : Sequence[tuple[float, float] | None], optional
-        y-axis limits for each subplot.
-    y_ticks : Sequence[ArrayLike | None], optional
-        y-axis tick locations for each subplot.
-    latex : bool, optional
-        Use LaTeX fonts for the labels, defaults to False.
-    save_path : str | Path, optional
-        Path to save the figure. If None, the figure is not saved.
-    **savefig_kwargs
-        Additional keyword arguments passed to `plt.savefig()`.
+        Time axis limits. If None, uses full time range.
+    axes : Sequence[~matplotlib.axes.Axes], optional
+        Axes to plot on, one for each subplot. If not given, a new figure is created.
+
+    Returns
+    -------
+    list[~matplotlib.axes.Axes]
+        Axes of the subplots.
 
     """
-    width, height = setup_time_series_plot(latex)
-    if base is None:
-        pu_vals = False
-        base = BaseValues.unity()
-    else:
-        pu_vals = True
+    pu = base is not None
+    base_values = BaseValues.unity() if base is None else base
+    # Subplot mapping: name -> (function, label), the others being those of motulator
+    subplot_map = {
+        "flux": (_plot_flux_linkages, f"Flux linkage ({'p.u.' if pu else 'Vs'})"),
+        "force": (_plot_forces, "Force (N)"),
+        "current": (_plot_currents, f"Current ({'p.u.' if pu else 'A'})"),
+        "displacement": (_plot_displacements, "Displacement (µm)"),
+    }
     if subplots is None:
         subplots = ["speed", "torque", "flux", "force", "current"]
-    if t_lims is None:
-        t_lims = (0, res.mdl.t[-1])
-
-    mdl, ctrl = res.mdl, res.ctrl
-    height = height * len(subplots) / 5
-    fig, axes = plt.subplots(len(subplots), 1, figsize=(width, height), sharex=True)
-    axes = np.atleast_1d(axes)
-
-    labels = {
-        "speed": "Speed (p.u.)" if pu_vals else "Speed (rad/s)",
-        "torque": "Torque (p.u.)" if pu_vals else "Torque (Nm)",
-        "flux": "Flux linkage (p.u.)" if pu_vals else "Flux linkage (Vs)",
-        "force": "Force (N)",
-        "current": "Current (p.u.)" if pu_vals else "Current (A)",
-        "displacement": "Displacement (µm)",
-    }
-    plotters = {
-        "speed": lambda ax: _plot_speeds(ax, ctrl, mdl, base),
-        "torque": lambda ax: _plot_torques(ax, ctrl, mdl, base),
-        "flux": lambda ax: _plot_flux_linkages(ax, ctrl, mdl, base),
-        "force": lambda ax: _plot_forces(ax, ctrl, mdl, base),
-        "current": lambda ax: _plot_currents(ax, ctrl, base),
-        "displacement": lambda ax: _plot_displacements(ax, ctrl, mdl),
-    }
-    for ax, name in zip(axes, subplots, strict=True):
-        if name not in plotters:
+    for name in subplots:
+        if name not in ("speed", "torque", *subplot_map):
             raise ValueError(f"Unknown subplot name: {name}")
-        plotters[name](ax)
-        ax.set_ylabel(labels[name])
 
-    configure_axes(list(axes), t_lims, t_ticks, y_lims, y_ticks)
-    fig.align_ylabels()
+    axes = _new_axes(len(subplots)) if axes is None else list(axes)
+    for ax, name in zip(axes, subplots, strict=True):
+        if name in subplot_map:
+            plot_func, label = subplot_map[name]
+            plot_func(ax, res.ctrl, res.mdl, base_values)
+            ax.set_ylabel(label)
+        else:
+            plot_drive(res, base, [name], axes=[ax])
+            ax.set_xlabel("")
+        ax.set_xlim((res.mdl.t[0], res.mdl.t[-1]) if t_lims is None else t_lims)
     axes[-1].set_xlabel("Time (s)")
-    save_and_show(save_path, **savefig_kwargs)
+    return axes
+
+
+def _new_axes(n: int) -> list[Axes]:
+    """Create a figure with `n` time-series subplots in the style of motulator."""
+    latex = plt.rcParams["text.usetex"]
+    set_style(latex)  # Keeps the choice of the LaTeX style
+    width, height = plt.rcParams["figure.figsize"]
+    height *= (2.2 if latex else 1.8) * n / 5
+    fig, axes = plt.subplots(n, 1, figsize=(width, height), sharex=True, squeeze=False)
+    fig.align_ylabels()
+    return list(axes[:, 0])
 
 
 # %%
 def plot_phase_currents(
-    t: np.ndarray,
-    i_abc: np.ndarray,
+    res: SimulationResults,
+    base: BaseValues | None = None,
     t_lims: tuple[float, float] | None = None,
-    y_lims: tuple[float, float] | None = None,
-    latex: bool = False,
-    save_path: str | Path | None = None,
-    **savefig_kwargs,
-) -> None:
+    ax: Axes | None = None,
+) -> Axes:
     """
     Plot the six phase currents.
 
     Parameters
     ----------
-    t : ndarray
-        Time (s).
-    i_abc : ndarray, shape (6, N)
-        Phase currents (A), see :func:`sixphase_currents`.
+    res : ~motulator.common.model.SimulationResults
+        Simulation results.
+    base : ~motulator.drive.utils.BaseValues, optional
+        Base values for scaling the waveforms. If not given, the waveforms are plotted
+        in SI units.
     t_lims : tuple[float, float], optional
-        Time axis limits.
-    y_lims : tuple[float, float], optional
-        Current axis limits.
-    latex : bool, optional
-        Use LaTeX fonts for the labels, defaults to False.
-    save_path : str | Path, optional
-        Path to save the figure. If None, the figure is not saved.
-    **savefig_kwargs
-        Additional keyword arguments passed to `plt.savefig()`.
+        Time axis limits. If None, uses full time range.
+    ax : ~matplotlib.axes.Axes, optional
+        Axes to plot on. If not given, a new figure is created.
+
+    Returns
+    -------
+    ~matplotlib.axes.Axes
+        Axes of the plot.
 
     """
-    set_style(latex)
-    fig, ax = plt.subplots()
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    for k in range(6):
+    if ax is None:
+        set_style(plt.rcParams["text.usetex"])  # Keeps the choice of the LaTeX style
+        ax = plt.subplots()[1]
+    i_base = 1 if base is None else base.i
+    for k, i in enumerate(sixphase_currents(res.mdl.machine.i_c_ab) / i_base):
         # Phases a, b, c of the sets in the same colors, the second set dashed
-        style = {"c": colors[k // 2], "ls": "--" if k % 2 else "-"}
-        ax.plot(t, i_abc[k], **style, label=rf"$i_{k + 1}$")
+        ls = "--" if k % 2 else "-"
+        ax.plot(res.mdl.t, i, ls, c=f"C{k // 2}", label=rf"$i_{k + 1}$")
+    ax.set_xlim((res.mdl.t[0], res.mdl.t[-1]) if t_lims is None else t_lims)
     ax.legend(loc="upper right", ncols=3)
-    ax.set_ylabel("Current (A)")
+    ax.set_ylabel(f"Current ({'A' if base is None else 'p.u.'})")
     ax.set_xlabel("Time (s)")
-    configure_axes([ax], t_lims, None, [y_lims], None)
-    save_and_show(save_path, **savefig_kwargs)
+    return ax
+
+
+# %%
+def example_data(name: str) -> Path:
+    """
+    Get the path of a trained network of the examples.
+
+    Parameters
+    ----------
+    name : str
+        Name of a file in the folder `motulator_bearingless/data`.
+
+    Returns
+    -------
+    Path
+        Path of the file.
+
+    """
+    return Path(__file__).parent / "data" / name

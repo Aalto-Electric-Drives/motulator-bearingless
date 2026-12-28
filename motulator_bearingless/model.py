@@ -7,10 +7,10 @@ represented by peak-valued complex space vectors. The machine model is expressed
 rotor coordinates, where the plane `h` rotates at the electrical angular speed
 `h*w_M`. The magnetic model is a gradient of a magnetic energy function, which allows
 representing magnetic saturation and rotor eccentricity in a consistent manner
-[#Das2026]_. Uppercase `M` denotes mechanical quantities, as in motulator. The rotor
+[#Das2026]_. Uppercase `M` denotes mechanical quantities, as in *motulator*. The rotor
 displacement `q_M` and the radial force `f_M` are complex numbers, whose real and
 imaginary parts correspond to the i and j axes. The mechanical system models and the
-simulation class of motulator and the converter model of motulator_multiphase are
+simulation class of *motulator* and the converter model of *motulator-multiphase* are
 re-exported for convenience.
 
 References
@@ -21,12 +21,14 @@ References
 
 """
 
+from cmath import exp
 from collections.abc import Callable
-from dataclasses import InitVar, dataclass, field
-from typing import Any
+from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
-from motulator.common.model import Model, Subsystem, SubsystemTimeSeries
+from motulator.common.model import Model, Subsystem
+from motulator.common.utils import get_value
 from motulator.drive.model import (
     ZOH,
     CarrierComparison,
@@ -39,7 +41,6 @@ from motulator.drive.model import (
 )
 from motulator_multiphase.model import MultiThreePhaseConverter
 
-from motulator_bearingless._helpers import empty_array, get_value
 from motulator_bearingless.utils import (
     BaseBearinglessMachinePars,
     BearinglessSynchronousMachinePars,
@@ -81,13 +82,16 @@ class MachineInputs:
 
 @dataclass
 class MachineOutputs:
-    """Output variables for interconnection."""
+    """Machine outputs."""
 
     i_c_ab: np.ndarray  # Currents of the sets, shape (2,)
-    i_s1_ab: complex
-    i_s2_ab: complex
-    tau_M: float
-    f_M_ab: complex  # Radial force (N) in stator coordinates
+    i_s1_ab: complex = 0j
+    i_s2_ab: complex = 0j
+    i_s1_dq: complex = 0j
+    i_s2_dq: complex = 0j
+    f_M_ab: complex = 0j  # Radial force (N) in stator coordinates
+    f_M_dq: complex = 0j
+    tau_M: float = 0.0
 
 
 @dataclass
@@ -96,7 +100,7 @@ class MachineStates:
 
     psi_s1_dq: complex = 0j
     psi_s2_dq: complex = 0j
-    theta_M: complex = 0j  # Mechanical rotor angle (rad), imaginary part always zero
+    theta_M: float = 0.0  # Mechanical rotor angle (rad)
 
 
 class BearinglessSynchronousMachine(Subsystem):
@@ -135,107 +139,46 @@ class BearinglessSynchronousMachine(Subsystem):
         self.par = par
         self.inp: MachineInputs = MachineInputs(u_c_ab=np.zeros(2, dtype=complex))
         self.state: MachineStates = MachineStates()
-        self.out: MachineOutputs = MachineOutputs(*self.compute_outputs(self.state))
-
-    def compute_outputs(
-        self, state: Any, q_M_ab: Any = 0j
-    ) -> tuple[Any, Any, Any, Any, Any]:
-        """Compute output variables."""
-        exp_j_theta_M = np.exp(1j * state.theta_M.real)
-        q_M_dq = np.conj(exp_j_theta_M) * q_M_ab
-        i_s1_dq, i_s2_dq, f_M_dq, tau_M = self.par.magnetic_map(
-            state.psi_s1_dq, state.psi_s2_dq, q_M_dq, exp_j_theta_M
-        )
-        i_s1_ab = exp_j_theta_M * i_s1_dq
-        i_s2_ab = exp_j_theta_M**2 * i_s2_dq
-        i_c_ab = np.array(inv_vsd(i_s1_ab, i_s2_ab))
-        f_M_ab = exp_j_theta_M * f_M_dq
-        return i_c_ab, i_s1_ab, i_s2_ab, tau_M, f_M_ab
+        self.out: MachineOutputs = MachineOutputs(i_c_ab=np.zeros(2, dtype=complex))
+        self.set_outputs(0.0)
 
     def set_outputs(self, t: float) -> None:
         """Set output variables."""
-        out = self.out
-        (out.i_c_ab, out.i_s1_ab, out.i_s2_ab, out.tau_M, out.f_M_ab) = (
-            self.compute_outputs(self.state, self.inp.q_M_ab)
+        out, state = self.out, self.state
+        exp_j_theta_M = exp(1j * state.theta_M)
+        q_M_dq = self.inp.q_M_ab * exp_j_theta_M.conjugate()
+        out.i_s1_dq, out.i_s2_dq, out.f_M_dq, out.tau_M = self.par.magnetic_map(
+            state.psi_s1_dq, state.psi_s2_dq, q_M_dq, exp_j_theta_M
         )
+        out.i_s1_ab = out.i_s1_dq * exp_j_theta_M
+        out.i_s2_ab = out.i_s2_dq * exp_j_theta_M**2
+        out.f_M_ab = out.f_M_dq * exp_j_theta_M
+        out.i_c_ab = np.array(inv_vsd(out.i_s1_ab, out.i_s2_ab))
 
     def rhs(self, t: float) -> list[complex]:
         """Compute state derivatives."""
         state, inp, out, par = self.state, self.inp, self.out, self.par
-        exp_j_theta_M = np.exp(1j * state.theta_M.real)
         u_s1_ab, u_s2_ab = vsd(*inp.u_c_ab)
-        u_s1_dq = np.conj(exp_j_theta_M) * u_s1_ab
-        u_s2_dq = np.conj(exp_j_theta_M) ** 2 * u_s2_ab
-        i_s1_dq = np.conj(exp_j_theta_M) * out.i_s1_ab
-        i_s2_dq = np.conj(exp_j_theta_M) ** 2 * out.i_s2_ab
+        u_s1_dq = u_s1_ab * exp(-1j * state.theta_M)
+        u_s2_dq = u_s2_ab * exp(-2j * state.theta_M)
         w_M = inp.w_M
-        d_psi_s1_dq = u_s1_dq - par.R_s * i_s1_dq - 1j * w_M * state.psi_s1_dq
-        d_psi_s2_dq = u_s2_dq - par.R_s * i_s2_dq - 2j * w_M * state.psi_s2_dq
+        d_psi_s1_dq = u_s1_dq - par.R_s * out.i_s1_dq - 1j * w_M * state.psi_s1_dq
+        d_psi_s2_dq = u_s2_dq - par.R_s * out.i_s2_dq - 2j * w_M * state.psi_s2_dq
         d_theta_M = w_M
         return [d_psi_s1_dq, d_psi_s2_dq, d_theta_M]
 
-    def create_time_series(self, t: np.ndarray) -> "MachineTimeSeries":
-        """Create time series from state list."""
-        return MachineTimeSeries(t, self)
+    def post_process(self, ts: SimpleNamespace) -> None:
+        """
+        Add the signals of the planes.
 
+        The set quantities have the shape (2, N).
 
-@dataclass
-class MachineTimeSeries(SubsystemTimeSeries):
-    """Continuous time series."""
-
-    t: InitVar[np.ndarray]
-    subsystem: InitVar[BearinglessSynchronousMachine]
-    # States
-    psi_s1_dq: np.ndarray = field(default_factory=empty_array)
-    psi_s2_dq: np.ndarray = field(default_factory=empty_array)
-    theta_M: np.ndarray = field(default_factory=empty_array)
-    # Outputs
-    i_c_ab: np.ndarray = field(default_factory=empty_array)
-    i_s1_ab: np.ndarray = field(default_factory=empty_array)
-    i_s2_ab: np.ndarray = field(default_factory=empty_array)
-    tau_M: np.ndarray = field(default_factory=empty_array)
-    f_M_ab: np.ndarray = field(default_factory=empty_array)
-    # Inputs
-    u_c_ab: np.ndarray = field(default_factory=empty_array)
-    w_M: np.ndarray = field(default_factory=empty_array)
-    q_M_ab: np.ndarray = field(default_factory=empty_array)
-    # Derived signals
-    exp_j_theta_M: np.ndarray = field(default_factory=empty_array)
-    psi_s1_ab: np.ndarray = field(default_factory=empty_array)
-    psi_s2_ab: np.ndarray = field(default_factory=empty_array)
-    u_s1_ab: np.ndarray = field(default_factory=empty_array)
-    u_s2_ab: np.ndarray = field(default_factory=empty_array)
-    i_s1_dq: np.ndarray = field(default_factory=empty_array)
-    i_s2_dq: np.ndarray = field(default_factory=empty_array)
-    f_M_dq: np.ndarray = field(default_factory=empty_array)
-
-    def __post_init__(
-        self, t: np.ndarray, subsystem: BearinglessSynchronousMachine
-    ) -> None:
-        self.psi_s1_dq = np.array(subsystem._history["psi_s1_dq"])
-        self.psi_s2_dq = np.array(subsystem._history["psi_s2_dq"])
-        theta_M = np.real(np.array(subsystem._history["theta_M"]))
-        self.exp_j_theta_M = np.exp(1j * theta_M)
-        self.theta_M = np.angle(self.exp_j_theta_M)
-        self.psi_s1_ab = self.exp_j_theta_M * self.psi_s1_dq
-        self.psi_s2_ab = self.exp_j_theta_M**2 * self.psi_s2_dq
-
-    def set_outputs(
-        self, t: np.ndarray, subsystem: BearinglessSynchronousMachine
-    ) -> None:
-        """Compute the outputs, which depend on the rotor displacement."""
-        (self.i_c_ab, self.i_s1_ab, self.i_s2_ab, self.tau_M, self.f_M_ab) = (
-            subsystem.compute_outputs(self, self.q_M_ab)
-        )
-        self.i_s1_dq = np.conj(self.exp_j_theta_M) * self.i_s1_ab
-        self.i_s2_dq = np.conj(self.exp_j_theta_M) ** 2 * self.i_s2_ab
-        self.f_M_dq = np.conj(self.exp_j_theta_M) * self.f_M_ab
-
-    def compute_derived_signals(
-        self, t: np.ndarray, subsystem: BearinglessSynchronousMachine
-    ) -> None:
-        """Compute the voltages of the planes."""
-        self.u_s1_ab, self.u_s2_ab = vsd(*self.u_c_ab)
+        """
+        ts.u_c_ab, ts.i_c_ab = ts.u_c_ab.T, ts.i_c_ab.T
+        ts.exp_j_theta_M = np.exp(1j * ts.theta_M)
+        ts.psi_s1_ab = ts.exp_j_theta_M * ts.psi_s1_dq
+        ts.psi_s2_ab = ts.exp_j_theta_M**2 * ts.psi_s2_dq
+        ts.u_s1_ab, ts.u_s2_ab = vsd(*ts.u_c_ab)
 
 
 # %%
@@ -244,6 +187,7 @@ class RadialInputs:
     """Input variables."""
 
     f_M_ab: complex = 0j  # Electromagnetic radial force (N)
+    f_ext_ab: complex | Callable[[float], complex] = 0j  # External force (N)
 
 
 @dataclass
@@ -280,26 +224,6 @@ class ExternalRotorPosition(Subsystem):
         """Set output variables."""
         self.out.q_M_ab = complex(get_value(self.q_M_ab, t))
 
-    def rhs(self, t: float) -> list[complex]:
-        """No states."""
-        return []
-
-    def create_time_series(self, t: np.ndarray) -> "ExternalRotorPositionTimeSeries":
-        """Create time series."""
-        return ExternalRotorPositionTimeSeries(t, self)
-
-
-@dataclass
-class ExternalRotorPositionTimeSeries(SubsystemTimeSeries):
-    """Continuous time series."""
-
-    t: InitVar[np.ndarray]
-    subsystem: InitVar[ExternalRotorPosition]
-    q_M_ab: np.ndarray = field(default_factory=empty_array)
-
-    def __post_init__(self, t: np.ndarray, subsystem: ExternalRotorPosition) -> None:
-        self.q_M_ab = np.array([complex(get_value(subsystem.q_M_ab, t)) for t in t])
-
 
 @dataclass
 class RadialMechanicsStates:
@@ -333,13 +257,12 @@ class RadialMechanics(Subsystem):
         self.inp: RadialInputs = RadialInputs()
         self.state: RadialMechanicsStates = RadialMechanicsStates()
         self.out: RadialOutputs = RadialOutputs(q_M_ab=0j)
-        self.f_ext_ab: complex | Callable[[float], complex] = 0j
 
     def set_external_force(
         self, f_ext_ab: complex | Callable[[float], complex]
     ) -> None:
         """Set the external radial force (N), constant or a function of time."""
-        self.f_ext_ab = f_ext_ab
+        self.inp.f_ext_ab = f_ext_ab
 
     def set_outputs(self, t: float) -> None:
         """Set output variables."""
@@ -349,29 +272,9 @@ class RadialMechanics(Subsystem):
         """Compute state derivatives."""
         state, inp = self.state, self.inp
         d_q_M_ab = state.v_M_ab
-        f_ext_ab = get_value(self.f_ext_ab, t)
+        f_ext_ab = get_value(inp.f_ext_ab, t)
         d_v_M_ab = (inp.f_M_ab + f_ext_ab - self.c * state.v_M_ab) / self.m
         return [d_q_M_ab, d_v_M_ab]
-
-    def create_time_series(self, t: np.ndarray) -> "RadialMechanicsTimeSeries":
-        """Create time series."""
-        return RadialMechanicsTimeSeries(t, self)
-
-
-@dataclass
-class RadialMechanicsTimeSeries(SubsystemTimeSeries):
-    """Continuous time series."""
-
-    t: InitVar[np.ndarray]
-    subsystem: InitVar[RadialMechanics]
-    q_M_ab: np.ndarray = field(default_factory=empty_array)
-    v_M_ab: np.ndarray = field(default_factory=empty_array)
-    f_ext_ab: np.ndarray = field(default_factory=empty_array)
-
-    def __post_init__(self, t: np.ndarray, subsystem: RadialMechanics) -> None:
-        self.q_M_ab = np.array(subsystem._history["q_M_ab"])
-        self.v_M_ab = np.array(subsystem._history["v_M_ab"])
-        self.f_ext_ab = np.array([complex(get_value(subsystem.f_ext_ab, t)) for t in t])
 
 
 # %%
@@ -434,7 +337,7 @@ class BearinglessDrive[M: Subsystem](Model[MultiThreePhaseConverter]):
         sensors: BearinglessDriveSensors | None = None,
     ) -> None:
         if converter.n_sets != 2:
-            raise ValueError("The converter must have two three-phase sets.")
+            raise ValueError("The converter must have two three-phase sets")
         self.machine = machine
         self.mechanics = mechanics
         self.radial = radial

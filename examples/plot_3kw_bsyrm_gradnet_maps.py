@@ -29,13 +29,13 @@ from motulator_bearingless import model, utils
 
 p = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 R_s = 0.215  # Stator resistance from [#Das2026]_
-path = "trained_models/bsyrm_fem_curr_map_harm_softmax_d128.npz"
-harm_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(p / path))
-path = "trained_models/bsyrm_fem_curr_map_softmax_d64.npz"
-current_map = gn.CurrentMap(gn.load_gradnet(p / path))
-path = "trained_models/bsyrm_fem_flux_map_softmax_d128.npz"
+path = utils.example_data("bsyrm_fem_curr_map_harm_softmax_d128.npz")
+harm_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(path))
+path = utils.example_data("bsyrm_fem_curr_map_softmax_d64.npz")
+current_map = gn.CurrentMap(gn.load_gradnet(path))
+path = utils.example_data("bsyrm_fem_flux_map_softmax_d128.npz")
 est_par = model.SaturatedBearinglessSynchronousMachinePars(
-    R_s, psi_s_fcn=gn.FluxMap(gn.load_gradnet(p / path))
+    R_s, psi_s_fcn=gn.FluxMap(gn.load_gradnet(path))
 )
 data = dict(np.load(p / "datasets" / "bsyrm_fem.npz"))
 utils.set_style()
@@ -269,8 +269,8 @@ for z, zlabel in maps:
 # %%
 # .. rubric:: References
 #
-# .. [#Li2026] Li, Foissner, Martin, Piippo, Hinkkanen, "Gradient networks for universal
-#    magnetic modeling of synchronous machines," 2026, https://arxiv.org/abs/2602.14947
+# .. [#Li2026] Li, Foissner, Martin, Piippo, Hinkkanen, "Gradient networks for magnetic
+#    modeling of synchronous machines," 2026, https://arxiv.org/abs/2602.14947
 #
 # .. [#Das2026] Das, Martin, Kontodinas, Hinkkanen, "Direct force control of six-phase
 #    bearingless synchronous machines," Proc. ICEM, 2026,

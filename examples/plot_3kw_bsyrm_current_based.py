@@ -5,7 +5,7 @@
 This example simulates current-based radial force control of a 2.6-kW six-phase
 bearingless synchronous reluctance machine (SyRM) drive, in the same operating sequence
 as in the direct force control example. The four-pole plane is controlled by the
-sensorless current-vector controller of motulator, configured with the parameters of
+sensorless current-vector controller of *motulator*, configured with the parameters of
 the equivalent three-phase machine. The radial force reference is converted to the
 current reference of the two-pole plane using the linear force model [#Sok2019]_, and
 the current is controlled in the coordinates of the vector controller. This is the
@@ -18,12 +18,10 @@ constant parameters.
 # %%
 from math import pi
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from motulator_bearingless import control, model, utils
-
-# %%
-# Compute base values based on the nominal values (just for figures).
 
 nom = utils.NominalValues(U=220, I=12, f=50, P=2.6e3, tau=14.5)
 base = utils.BaseValues.from_nominal(nom, n_p=2)
@@ -50,14 +48,10 @@ mdl = model.BearinglessDrive(machine, mechanics, radial, converter)
 # two-pole plane.
 
 par_s2 = utils.fourpole_pars(par)
-cfg = control.CurrentVectorControllerCfg(
-    i_s_max=2 * 1.5 * base.i,
-    psi_s_min=0.3,
-    alpha_c=2 * pi * 200,
-    sensorless=True,
-    T_s=125e-6,
+reference_gen = control.ReferenceGenerator(
+    par_s2, i_s_max=2 * 1.5 * base.i, psi_s_min=0.3
 )
-vector_ctrl = control.CurrentVectorController(par_s2, cfg)
+vector_ctrl = control.CurrentVectorController(par_s2, reference_gen)
 force_ctrl = control.CurrentBasedForceController(
     par, alpha_c=2 * pi * 200, i_s1_max=0.5 * base.i
 )
@@ -71,22 +65,24 @@ ctrl.set_speed_ref(lambda t: min(max(t - 0.2, 0) / 0.6, 1) * w_M_rated)
 ctrl.set_force_ref(lambda t: (t > 0.4) * 100 + 1j * (t > 0.6) * 150)
 
 # %%
-# Create the simulation object, simulate, and plot the results. The two-pole current is
-# shown in the coordinates of the vector controller, where it is constant in the steady
-# state.
+# Simulate and plot the results. The two-pole current is shown in the coordinates of the
+# vector controller, where it is constant in the steady state.
 
 sim = model.Simulation(mdl, ctrl)
 res = sim.simulate(t_stop=1.2)
-i_lims = (-1.0, 0.95)  # Room for the legends
-utils.plot(res, base, y_lims=[None, None, None, None, i_lims])
+axes = utils.plot(res, base)
+axes[-1].set_ylim(-1.0, 0.95)  # Room for the legend
+plt.show()
 
 # %%
 # Plot the force steps. At a constant four-pole current, the force is proportional to
 # the two-pole current, so that it follows its reference with the dynamics of the
 # current control of the two-pole plane.
 
-y_lims = [(-20.0, 260.0), i_lims]  # Room for the legends
-utils.plot(res, base, ["force", "current"], t_lims=(0.35, 0.65), y_lims=y_lims)
+axes = utils.plot(res, base, ["force", "current"], t_lims=(0.35, 0.65))
+axes[0].set_ylim(-20.0, 260.0)
+axes[1].set_ylim(-1.0, 0.95)
+plt.show()
 print("Force at the end (N):", np.round(res.mdl.machine.f_M_ab[-1], 1))
 
 # %%
