@@ -1,6 +1,6 @@
 # Installation
 
-The package requires Python 3.12 or newer, and it installs *motulator* and *motulator-multiphase* as its dependencies. It supports *motulator* 0.31. A new release of *motulator* is supported after it has been tested.
+The package requires Python 3.12 or newer, and it installs *motulator* and *motulator-multiphase* as its dependencies. It supports *motulator* 0.32. A new release of *motulator* is supported after it has been tested.
 
 ## Option 1: Use pip
 
@@ -22,7 +22,7 @@ pip install motulator-bearingless
 
 If PowerShell does not allow running the activation script, allow it with `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`.
 
-The plots need a GUI library for *matplotlib*. On some Linux systems, it must be installed separately; see the [installation of *motulator*](https://aalto-electric-drives.github.io/motulator/installation.html).
+The plots need a GUI library for *matplotlib*. On some Linux systems, it must be installed separately, see the [installation of *motulator*](https://aalto-electric-drives.github.io/motulator/installation.html).
 
 ## Option 2: Clone the Repository
 
@@ -44,7 +44,7 @@ On Windows, create and activate the virtual environment as in Option 1. The opti
 | `doc` | Building this documentation                                                     |
 | `fem` | Generating the finite-element dataset and training the networks, see {doc}`fem` |
 
-The trained networks are evaluated with NumPy, so that PyTorch is needed only in the training. The examples with the gradient networks are run in the clone, since they load the trained networks and the dataset from `examples/`. The scripts downloaded from the example pages do not include these data files. Run an example, e.g.:
+The trained networks are evaluated with NumPy, so that PyTorch is needed only in the training. The example of the gradient-network magnetic maps is run in the clone, since it loads the dataset from `examples/`. Run an example, e.g.:
 
 ```bash
 python examples/plot_3kw_bsyrm_dfc.py

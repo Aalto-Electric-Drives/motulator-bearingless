@@ -28,14 +28,12 @@ from typing import Any
 
 import numpy as np
 
-from motulator_bearingless import control, model
+from motulator_bearingless import control, model, utils
 from motulator_bearingless import gradnet as gn
 
-REPO = Path(__file__).resolve().parents[1]
-MODELS = REPO / "examples" / "trained_models"
-PATH_FLUX = MODELS / "bsyrm_fem_flux_map_softmax_d128.npz"
-PATH_CURR = MODELS / "bsyrm_fem_curr_map_softmax_d64.npz"
-PATH_HARM = MODELS / "bsyrm_fem_curr_map_harm_softmax_d128.npz"
+PATH_FLUX = utils.example_data("bsyrm_fem_flux_map_softmax_d128.npz")
+PATH_CURR = utils.example_data("bsyrm_fem_curr_map_softmax_d64.npz")
+PATH_HARM = utils.example_data("bsyrm_fem_curr_map_harm_softmax_d128.npz")
 R_S = 0.215
 U_DC = 540
 W_M = 2 * pi * 1700 / 60  # Rated speed
@@ -90,6 +88,14 @@ def control_model(name: str, k_psi: tuple[float, ...] | None = None) -> Any:
     return par if name == "averaged" else par.linearized(I_S2_OP)
 
 
+def force_controller(par: Any) -> control.DirectForceController:
+    """Direct force controller with the given magnetic model."""
+    reference_gen = control.ReferenceGenerator(
+        utils.fourpole_pars(par), i_s_max=51, psi_s_min=0.4
+    )
+    return control.DirectForceController(par, reference_gen)
+
+
 def machine_model(name: str) -> Any:
     """Magnetic model of the machine: a current map or the linear model."""
     if name == "harmonics":
@@ -112,8 +118,7 @@ def run(case: Case) -> dict:
     sensors = model.BearinglessDriveSensors(w_M=model.Sensor(), theta_M=model.Sensor())
     mdl = model.BearinglessDrive(machine, mechanics, radial, converter, sensors)
     par_c = control_model(case.ctrl, case.k_psi)
-    cfg = control.DirectForceControllerCfg(i_s_max=25.5, psi_s_min=0.4)
-    ctrl = control.DirectForceControlSystem(control.DirectForceController(par_c, cfg))
+    ctrl = control.DirectForceControlSystem(force_controller(par_c))
     ctrl.set_torque_ref(lambda t: (t > T_TAU) * case.tau_ref)
     ctrl.set_force_ref(lambda t: (t > T_F_I) * F_I + 1j * (t > T_F_J) * F_J)
     t_0 = time.time()
@@ -143,7 +148,7 @@ def run(case: Case) -> dict:
         out[f"tau_{name}"] = float(np.mean(tau))
         out[f"tau_rip_{name}"] = float(np.std(tau))
         out[f"psi_{name}"] = float(np.mean(psi))
-    # Rise time of the force from 10 % to 90 % after the first step
+    # Rise time of the force from 10% to 90% after the first step
     mask = (t_m > T_F_I) & (t_m < T_F_J)
     f_i = m.f_M_ab.real[mask]
     t_w = t_m[mask]
@@ -176,12 +181,11 @@ def run_levitation(ctrl_name: str, plant: str, f_q: float, f_o: float) -> dict:
     converter = model.MultiThreePhaseConverter(u_dc=U_DC)
     sensors = model.BearinglessDriveSensors(w_M=model.Sensor(), theta_M=model.Sensor())
     mdl = model.BearinglessDrive(machine, mechanics, radial, converter, sensors)
-    cfg = control.DirectForceControllerCfg(i_s_max=25.5, psi_s_min=0.4)
     levitation = control.LevitationController(
         m=m_r, alpha_q=2 * pi * f_q, alpha_o=2 * pi * f_o
     )
     ctrl = control.DirectForceControlSystem(
-        control.DirectForceController(control_model(ctrl_name), cfg), None, levitation
+        force_controller(control_model(ctrl_name)), None, levitation
     )
     ctrl.set_torque_ref(lambda t: (t > 0.45) * 0.7 * TAU_RATED)
     ctrl.set_displacement_ref(lambda t: (t > 0.3) * 50e-6)

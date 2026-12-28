@@ -14,15 +14,12 @@ radial position by external bearings.
 
 # %%
 from math import pi
-from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 import motulator_bearingless.gradnet as gn
 from motulator_bearingless import control, model, utils
-
-# %%
-# Compute base values based on the nominal values (just for figures).
 
 nom = utils.NominalValues(U=220, I=12, f=50, P=2.6e3, tau=14.5)
 base = utils.BaseValues.from_nominal(nom, n_p=2)
@@ -30,10 +27,9 @@ base = utils.BaseValues.from_nominal(nom, n_p=2)
 # %%
 # Configure the system model using the GradNet current map with spatial harmonics.
 
-p = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 R_s = 0.215  # Stator resistance from [#Das2026]_
-path = "trained_models/bsyrm_fem_curr_map_harm_softmax_d128.npz"
-current_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(p / path))
+path = utils.example_data("bsyrm_fem_curr_map_harm_softmax_d128.npz")
+current_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(path))
 par = model.SpatialSaturatedBearinglessSynchronousMachinePars(R_s, current_map)
 
 machine = model.BearinglessSynchronousMachine(par)
@@ -49,14 +45,16 @@ mdl = model.BearinglessDrive(machine, mechanics, radial, converter, sensors)
 # %%
 # Configure the control system using the GradNet flux map without spatial harmonics.
 
-path = "trained_models/bsyrm_fem_flux_map_softmax_d128.npz"
-est_flux_map = gn.FluxMap(gn.load_gradnet(p / path))
+path = utils.example_data("bsyrm_fem_flux_map_softmax_d128.npz")
+est_flux_map = gn.FluxMap(gn.load_gradnet(path))
 est_par = control.SaturatedBearinglessSynchronousMachinePars(
     R_s, psi_s_fcn=est_flux_map
 )
 
-cfg = control.DirectForceControllerCfg(i_s_max=1.5 * base.i, psi_s_min=0.4)
-force_ctrl = control.DirectForceController(est_par, cfg)
+reference_gen = control.ReferenceGenerator(
+    utils.fourpole_pars(est_par), i_s_max=2 * 1.5 * base.i, psi_s_min=0.4
+)
+force_ctrl = control.DirectForceController(est_par, reference_gen)
 speed_ctrl = control.SpeedController(J=0.05, alpha_s=2 * pi * 4)
 ctrl = control.DirectForceControlSystem(force_ctrl, speed_ctrl)
 
@@ -66,6 +64,7 @@ ctrl = control.DirectForceControlSystem(force_ctrl, speed_ctrl)
 mc = utils.MachineCharacteristics(utils.fourpole_pars(est_par), [1, 1.5], base)
 mc.plot_current_loci()
 mc.plot_flux_loci()
+plt.show()
 
 # %%
 # Set the speed and force references. The machine is magnetized during the first 0.2 s,
@@ -77,21 +76,23 @@ ctrl.set_speed_ref(lambda t: min(max(t - 0.2, 0) / 0.6, 1) * w_M_rated)
 ctrl.set_force_ref(lambda t: (t > 0.4) * 100 + 1j * (t > 0.6) * 150)
 
 # %%
-# Create the simulation object, simulate, and plot the results.
+# Simulate and plot the results.
 
 sim = model.Simulation(mdl, ctrl)
 res = sim.simulate(t_stop=1.2)
-i_lims = (-1.0, 0.95)  # Room for the legends
-utils.plot(res, base, y_lims=[None, None, None, None, i_lims])
+axes = utils.plot(res, base)
+axes[-1].set_ylim(-1.0, 0.95)  # Room for the legend
+plt.show()
 
 # %%
 # Plot the force steps. The ripple of the actual force and torque is caused by the
 # spatial harmonics, which are not included in the control model.
 
-y_lims = [(-0.05, 1.35), (-30.0, 320.0), i_lims]
-utils.plot(
-    res, base, ["torque", "force", "current"], t_lims=(0.35, 0.95), y_lims=y_lims
-)
+axes = utils.plot(res, base, ["torque", "force", "current"], t_lims=(0.35, 0.95))
+axes[0].set_ylim(-0.05, 1.35)
+axes[1].set_ylim(-30.0, 320.0)
+axes[2].set_ylim(-1.0, 0.95)
+plt.show()
 mask = res.mdl.t > 1
 print(
     "Mean force in the steady state (N):",

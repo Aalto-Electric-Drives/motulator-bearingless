@@ -22,7 +22,7 @@ from scipy.stats import qmc
 
 I_S1_MAX = 15.0  # Maximum two-pole current (A)
 I_S2_MAX = 36.0  # Maximum four-pole current (A)
-Q_MAX = 400e-6  # Maximum displacement (m), 40 % of the air gap
+Q_MAX = 400e-6  # Maximum displacement (m), 40% of the air gap
 THETA_PERIOD = np.pi / 3  # The maps are periodic in the rotor angle with this period
 
 # Normal operating range

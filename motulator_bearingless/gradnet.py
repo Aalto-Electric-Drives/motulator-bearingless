@@ -1,42 +1,19 @@
 """
 Gradient-network magnetic maps of six-phase bearingless synchronous machines.
 
-This module corresponds to :mod:`motulator.drive.gradnet` and it uses the same softmax
-gradient networks [#Li2026]_, [#Cha2025]_, which are the gradients of a convex scalar
-state function, since `A_0` is positive semidefinite::
-
-    z = A*x + b
-    g(x) = A_0*x + b_0 + A.T*softmax(beta*z)
-
-As in *motulator*, the machine model uses the energy-based current map and the
-controller the co-energy-based flux map. The inputs are extended with the rotor
-displacement. The maps follow from the energy `W(psi_s, q_M, theta_M)` and the co-energy
-`W_c(i_s, q_M)`, cf. [#Das2026]_::
-
-    i_s = (1/3)*dW/dpsi_s       f_M = -dW/dq_M
-    psi_s = (1/3)*dW_c/di_s     f_M = dW_c/dq_M
-
-The maps differ from those of *motulator* in two ways. First, the output of the network
-is averaged over the symmetry group of the bearingless machine, see
-:func:`symmetry_group`, which contains the mirror symmetry about the d-axis. Second,
-checks of the finite-element model at selected operating points indicate that the
-unbalanced magnetic pull is destabilizing also at constant flux linkages, so that the
-energy is concave in the displacement. Therefore, the network of the current map
-approximates the shifted energy `W + k_q*abs(q_M)**2/2` by a convex function. The
-shifted energy is convex where `k_q` exceeds the stiffness of the pull at constant
-currents.
+This module corresponds to :mod:`motulator.drive.gradnet`. The maps evaluate trained
+softmax gradient networks [#Li2026]_, [#Cha2025]_ with NumPy, see :func:`load_gradnet`.
+The output of a network is averaged over the symmetry group of the machine, see
+:func:`symmetry_group`. The network of a current map represents the energy with the
+added term `k_q*abs(q_M)**2/2`, see :doc:`/gradnet`.
 
 References
 ----------
-.. [#Li2026] Li, Foissner, Martin, Piippo, Hinkkanen, "Gradient networks for universal
-   magnetic modeling of synchronous machines," 2026, https://arxiv.org/abs/2602.14947
+.. [#Li2026] Li, Foissner, Martin, Piippo, Hinkkanen, "Gradient networks for magnetic
+   modeling of synchronous machines," 2026, https://arxiv.org/abs/2602.14947
 
 .. [#Cha2025] Chaudhari, Pranav, Moura, "Gradient networks," IEEE Trans. Signal
    Process., 2025, https://doi.org/10.1109/TSP.2024.3496692
-
-.. [#Das2026] Das, Martin, Kontodinas, Hinkkanen, "Direct force control of six-phase
-   bearingless synchronous machines," Proc. ICEM, 2026,
-   https://doi.org/10.1109/ICEM68283.2026.11757980
 
 """
 
@@ -144,7 +121,7 @@ def symmetry_group(k: tuple[int, ...] = ()) -> np.ndarray:
 @dataclass
 class GradNetFunction(motulator_gradnet.GradNetFunction):
     """
-    Trained GradNet of a bearingless machine as a numpy function.
+    Trained GradNet of a bearingless machine as a NumPy function.
 
     This function extends :class:`motulator.drive.gradnet.GradNetFunction` with the
     quantities needed by the maps of this module, so that they are saved together with
@@ -214,7 +191,7 @@ def load_gradnet(model_path: Path | str) -> GradNetFunction:
     Returns
     -------
     GradNetFunction
-        Trained network as a numpy function.
+        Trained network as a NumPy function.
 
     """
     with np.load(model_path) as data:
@@ -398,7 +375,6 @@ class FluxMap(_SymmetrizedMap):
         )
         if np.ndim(i_s1) or np.ndim(i_s2) or np.ndim(q_M):
             return self._evaluate(*x, jacobian=jacobian)
-        # Immutable copies, since a zero-dimensional array may be changed in place
         key = (complex(i_s1), complex(i_s2), complex(q_M))
         if self._last is None or self._last[0] != key:
             self._last = (key, *self._evaluate(*x, jacobian=True))

@@ -15,10 +15,9 @@ linearly on the displacement.
 # %%
 from math import pi
 
-from motulator_bearingless import control, model, utils
+import matplotlib.pyplot as plt
 
-# %%
-# Compute base values based on the nominal values (just for figures).
+from motulator_bearingless import control, model, utils
 
 nom = utils.NominalValues(U=220, I=12, f=50, P=2.6e3, tau=14.5)
 base = utils.BaseValues.from_nominal(nom, n_p=2)
@@ -46,8 +45,10 @@ mdl = model.BearinglessDrive(machine, mechanics, radial, converter, sensors)
 # the radial force estimate, so its poles can be placed above the displacement-control
 # bandwidth without considering the dynamics of the inner force control loop.
 
-cfg = control.DirectForceControllerCfg(i_s_max=1.5 * base.i, psi_s_min=0.3)
-force_ctrl = control.DirectForceController(par, cfg)
+reference_gen = control.ReferenceGenerator(
+    utils.fourpole_pars(par), i_s_max=2 * 1.5 * base.i, psi_s_min=0.3
+)
+force_ctrl = control.DirectForceController(par, reference_gen)
 speed_ctrl = control.SpeedController(J=0.05, alpha_s=2 * pi * 4)
 levitation_ctrl = control.LevitationController(
     m=m, alpha_q=2 * pi * 50, alpha_o=2 * pi * 150
@@ -66,21 +67,24 @@ ctrl.set_displacement_ref(lambda t: (t > 1) * 50e-6)
 radial.set_external_force(lambda t: (t > 0.1) * -9.81j * radial.m)
 
 # %%
-# Create the simulation object, simulate, and plot the results.
+# Simulate and plot the results.
 
 sim = model.Simulation(mdl, ctrl)
 res = sim.simulate(t_stop=1.2)
 subplots = ["speed", "torque", "force", "displacement", "current"]
-f_lims = (-40.0, 450.0)  # Room for the legends
-utils.plot(
-    res, base, subplots, y_lims=[None, (-0.05, 1.625), f_lims, None, (-1.3, 0.95)]
-)
+axes = utils.plot(res, base, subplots)
+axes[1].set_ylim(-0.05, 1.625)  # Room for the legends
+axes[2].set_ylim(-40.0, 450.0)
+axes[4].set_ylim(-1.3, 0.95)
+plt.show()
 
 # %%
 # Plot the response to the gravity step and to the displacement reference step.
 
-utils.plot(res, base, ["force", "displacement"], t_lims=(0.08, 0.2), y_lims=[f_lims])
-utils.plot(res, base, ["force", "displacement"], t_lims=(0.98, 1.1), y_lims=[f_lims])
+for t_lims in (0.08, 0.2), (0.98, 1.1):
+    axes = utils.plot(res, base, ["force", "displacement"], t_lims=t_lims)
+    axes[0].set_ylim(-40.0, 450.0)
+plt.show()
 
 # %%
 # .. rubric:: References

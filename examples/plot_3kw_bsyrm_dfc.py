@@ -14,12 +14,10 @@ unbalanced magnetic pull are omitted.
 # %%
 from math import pi
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from motulator_bearingless import control, model, utils
-
-# %%
-# Compute base values based on the nominal values (just for figures).
 
 nom = utils.NominalValues(U=220, I=12, f=50, P=2.6e3, tau=14.5)
 base = utils.BaseValues.from_nominal(nom, n_p=2)
@@ -48,19 +46,18 @@ mdl = model.BearinglessDrive(machine, mechanics, radial, converter)
 
 # %%
 # Configure the control system. The controller uses the same parameters as the model.
+# The flux and torque references of the four-pole plane are generated using the
+# parameters of the equivalent three-phase machine, whose current is the sum of the set
+# currents, i.e., twice the current of the four-pole plane. The minimum flux is the bias
+# flux needed for the force production.
 
-cfg = control.DirectForceControllerCfg(
-    i_s_max=1.5 * base.i,
-    psi_s_min=0.3,
-    alpha_f=2 * pi * 300,
-    alpha_i=2 * pi * 30,
-    alpha_psi=2 * pi * 200,
-    alpha_tau=2 * pi * 200,
-    zeta=0.45,
-    sensorless=True,
-    T_s=125e-6,
+reference_gen = control.ReferenceGenerator(
+    utils.fourpole_pars(par), i_s_max=2 * 1.5 * base.i, psi_s_min=0.3
 )
-force_ctrl = control.DirectForceController(par, cfg)
+observer = control.FluxObserver(par, sensorless=True)
+force_ctrl = control.DirectForceController(
+    par, reference_gen, observer, alpha_f=2 * pi * 300, alpha_i=2 * pi * 30
+)
 speed_ctrl = control.SpeedController(J=0.05, alpha_s=2 * pi * 4)
 ctrl = control.DirectForceControlSystem(force_ctrl, speed_ctrl)
 
@@ -74,20 +71,20 @@ ctrl.set_speed_ref(lambda t: min(max(t - 0.2, 0) / 0.6, 1) * w_M_rated)
 ctrl.set_force_ref(lambda t: (t > 0.4) * 100 + 1j * (t > 0.6) * 150)
 
 # %%
-# Create the simulation object, simulate, and plot the results.
+# Simulate and plot the results.
 
 sim = model.Simulation(mdl, ctrl)
 res = sim.simulate(t_stop=1.2)
-i_lims = (-1.0, 0.95)  # Room for the legends
-utils.plot(res, base, y_lims=[None, None, None, None, i_lims])
+axes = utils.plot(res, base)
+axes[-1].set_ylim(-1.0, 0.95)  # Room for the legend
+plt.show()
 
 # %%
 # Plot the phase currents around the force step.
 
-t_lims = (0.35, 0.45)
-mask = (res.mdl.t > t_lims[0]) & (res.mdl.t < t_lims[1])
-i_abc = utils.sixphase_currents(res.mdl.machine.i_c_ab[:, mask])
-utils.plot_phase_currents(res.mdl.t[mask], i_abc, y_lims=(-17.0, 24.0))
+ax = utils.plot_phase_currents(res, t_lims=(0.35, 0.45))
+ax.set_ylim(-17.0, 24.0)  # Room for the legend
+plt.show()
 print("Force at the end (N):", np.round(res.mdl.machine.f_M_ab[-1], 1))
 
 # %%

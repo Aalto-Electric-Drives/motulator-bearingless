@@ -14,13 +14,11 @@ on the measured displacement.
 
 # %%
 from math import pi
-from pathlib import Path
+
+import matplotlib.pyplot as plt
 
 import motulator_bearingless.gradnet as gn
 from motulator_bearingless import control, model, utils
-
-# %%
-# Compute base values based on the nominal values (just for figures).
 
 nom = utils.NominalValues(U=220, I=12, f=50, P=2.6e3, tau=14.5)
 base = utils.BaseValues.from_nominal(nom, n_p=2)
@@ -29,10 +27,9 @@ base = utils.BaseValues.from_nominal(nom, n_p=2)
 # Configure the system model. The rotor mass roughly corresponds to the rotor
 # lamination and the shaft inside it.
 
-p = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 R_s = 0.215  # Stator resistance from [#Das2026]_
-path = "trained_models/bsyrm_fem_curr_map_harm_softmax_d128.npz"
-current_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(p / path))
+path = utils.example_data("bsyrm_fem_curr_map_harm_softmax_d128.npz")
+current_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(path))
 par = model.SpatialSaturatedBearinglessSynchronousMachinePars(R_s, current_map)
 
 m = 20.0
@@ -48,14 +45,16 @@ mdl = model.BearinglessDrive(machine, mechanics, radial, converter, sensors)
 # %%
 # Configure the control system.
 
-path = "trained_models/bsyrm_fem_flux_map_softmax_d128.npz"
-est_flux_map = gn.FluxMap(gn.load_gradnet(p / path))
+path = utils.example_data("bsyrm_fem_flux_map_softmax_d128.npz")
+est_flux_map = gn.FluxMap(gn.load_gradnet(path))
 est_par = control.SaturatedBearinglessSynchronousMachinePars(
     R_s, psi_s_fcn=est_flux_map
 )
 
-cfg = control.DirectForceControllerCfg(i_s_max=1.5 * base.i, psi_s_min=0.4)
-force_ctrl = control.DirectForceController(est_par, cfg)
+reference_gen = control.ReferenceGenerator(
+    utils.fourpole_pars(est_par), i_s_max=2 * 1.5 * base.i, psi_s_min=0.4
+)
+force_ctrl = control.DirectForceController(est_par, reference_gen)
 speed_ctrl = control.SpeedController(J=0.05, alpha_s=2 * pi * 4)
 levitation_ctrl = control.LevitationController(
     m=m, alpha_q=2 * pi * 50, alpha_o=2 * pi * 150
@@ -74,22 +73,27 @@ ctrl.set_displacement_ref(lambda t: (t > 1) * 50e-6)
 radial.set_external_force(lambda t: (t > 0.1) * -9.81j * radial.m)
 
 # %%
-# Create the simulation object, simulate, and plot the results.
+# Simulate and plot the results.
 
 sim = model.Simulation(mdl, ctrl)
 res = sim.simulate(t_stop=1.2)
 subplots = ["speed", "torque", "force", "displacement", "current"]
-f_lims = (-60.0, 500.0)  # Room for the legends
-y_lims = [None, (-0.05, 1.75), f_lims, (-75.0, 60.0), (-1.4, 0.95)]
-utils.plot(res, base, subplots, y_lims=y_lims)
+axes = utils.plot(res, base, subplots)
+axes[1].set_ylim(-0.05, 1.75)  # Room for the legends
+axes[2].set_ylim(-60.0, 500.0)
+axes[3].set_ylim(-75.0, 60.0)
+axes[4].set_ylim(-1.4, 0.95)
+plt.show()
 
 # %%
 # Plot the response to the gravity step and to the displacement reference step. The
 # static force in the end of the simulation includes the force of the unbalanced
 # magnetic pull at the displacement of 50 µm.
 
-utils.plot(res, base, ["force", "displacement"], t_lims=(0.08, 0.2), y_lims=[f_lims])
-utils.plot(res, base, ["force", "displacement"], t_lims=(0.98, 1.1), y_lims=[f_lims])
+for t_lims in (0.08, 0.2), (0.98, 1.1):
+    axes = utils.plot(res, base, ["force", "displacement"], t_lims=t_lims)
+    axes[0].set_ylim(-60.0, 500.0)
+plt.show()
 
 # %%
 # .. rubric:: References

@@ -68,9 +68,9 @@ def test_estimates_equal_model_outputs() -> None:
     observer = control.FluxObserver(PAR)
     observer.psi_s1, observer.psi_s2 = machine.state.psi_s1_dq, machine.state.psi_s2_dq
     out = machine.out
-    fbk = observer.compute_output(
-        0j, 0j, out.i_s1_ab, out.i_s2_ab, 0.0, theta_M, q_M_ab
-    )
+    i_c_ab = np.array(utils.inv_vsd(out.i_s1_ab, out.i_s2_ab))
+    meas = control.Measurements(i_c_ab, 540, q_M_ab, 0.0, theta_M)
+    fbk = observer.compute_output((0j, 0j), meas)
 
     assert fbk.tau_M == pytest.approx(out.tau_M)
     assert fbk.f_M_ab == pytest.approx(out.f_M_ab)
@@ -128,11 +128,12 @@ def make_ctrl(
     levitation_ctrl: control.LevitationController | None = None,
 ) -> control.DirectForceControlSystem:
     est_par = replace(PAR, L_1=L_1)
-    cfg = control.DirectForceControllerCfg(
-        i_s_max=25, psi_s_min=0.3, sensorless=sensorless
+    reference_gen = control.ReferenceGenerator(
+        utils.fourpole_pars(est_par), i_s_max=50, psi_s_min=0.3
     )
+    observer = control.FluxObserver(est_par, sensorless=sensorless)
     return control.DirectForceControlSystem(
-        control.DirectForceController(est_par, cfg),
+        control.DirectForceController(est_par, reference_gen, observer),
         control.SpeedController(J=0.05, alpha_s=2 * pi * 4),
         levitation_ctrl,
     )
@@ -145,17 +146,17 @@ def make_current_based_ctrl(
 ) -> control.CurrentBasedForceControlSystem:
     # The current of the equivalent machine is twice the four-pole current
     par_s2 = utils.fourpole_pars(PAR)
+    reference_gen = control.ReferenceGenerator(par_s2, i_s_max=50, psi_s_min=0.3)
+    observer = control.SpeedFluxObserver(par_s2, sensorless=sensorless)
     vector_ctrl: control.CurrentVectorController | control.FluxVectorController
     if flux_vector:
-        cfg = control.FluxVectorControllerCfg(
-            i_s_max=50, psi_s_min=0.3, sensorless=sensorless
+        vector_ctrl = control.FluxVectorController(
+            par_s2, reference_gen, observer=observer
         )
-        vector_ctrl = control.FluxVectorController(par_s2, cfg)
     else:
-        cfg = control.CurrentVectorControllerCfg(
-            i_s_max=50, psi_s_min=0.3, sensorless=sensorless
+        vector_ctrl = control.CurrentVectorController(
+            par_s2, reference_gen, observer=observer
         )
-        vector_ctrl = control.CurrentVectorController(par_s2, cfg)
     return control.CurrentBasedForceControlSystem(
         vector_ctrl,
         control.CurrentBasedForceController(PAR, i_s1_max=5.0),
@@ -243,11 +244,15 @@ def test_discrete_current_based_force_control() -> None:
     par_s2 = utils.fourpole_pars(PAR)
 
     def make(T_s_force: float) -> control.CurrentBasedForceControlSystem:
-        cfg = control.CurrentVectorControllerCfg(
-            i_s_max=50, psi_s_min=0.3, sensorless=False, discrete=True, T_s=T_s
+        vector_ctrl = control.CurrentVectorController(
+            par_s2,
+            control.ReferenceGenerator(par_s2, i_s_max=50, psi_s_min=0.3),
+            current_ctrl=control.DiscreteCurrentController(par_s2, T_s=T_s),
+            observer=control.SpeedFluxObserver(par_s2, sensorless=False, T_s=T_s),
+            T_s=T_s,
         )
         return control.CurrentBasedForceControlSystem(
-            control.CurrentVectorController(par_s2, cfg),
+            vector_ctrl,
             control.CurrentBasedForceController(PAR, i_s1_max=5.0, T_s=T_s_force),
             control.SpeedController(J=0.05, alpha_s=2 * pi * 4),
         )

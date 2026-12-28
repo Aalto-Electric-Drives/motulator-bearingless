@@ -1,6 +1,8 @@
 # motulator-bearingless
 
-**Six-phase bearingless machine drives for [motulator](https://github.com/Aalto-Electric-Drives/motulator)**
+**Six-phase bearingless machine drives for [*motulator*](https://github.com/Aalto-Electric-Drives/motulator)**
+
+[![PyPI version](https://img.shields.io/pypi/v/motulator-bearingless.svg)](https://pypi.org/project/motulator-bearingless/)
 
 Documentation: https://aalto-electric-drives.github.io/motulator-bearingless/
 
@@ -12,7 +14,7 @@ For comparison, a current-based force controller is included as well: the four-p
 
 ## Installation
 
-Install the package in a [virtual environment](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/) (*motulator* and *motulator-multiphase* are installed as dependencies). On Linux and macOS:
+Install the package from PyPI in a [virtual environment](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/) (*motulator* and *motulator-multiphase* are installed as dependencies). On Linux and macOS:
 
 ```bash
 python3 -m venv .venv
@@ -22,7 +24,7 @@ pip install motulator-bearingless
 
 On Windows, the environment is created and activated with `py -m venv .venv` and `.venv\Scripts\activate`.
 
-For development, and for the examples with the gradient networks, which load the networks and the dataset from `examples/`, clone the repository and install the package with `pip install -e ".[dev]"`.
+For development, clone the repository and install the package with `pip install -e ".[dev]"`.
 
 ## Usage
 
@@ -30,6 +32,8 @@ A sensorless direct-force-controlled 2.6-kW bearingless SyRM drive, whose rotor 
 
 ```python
 from math import pi
+
+import matplotlib.pyplot as plt
 
 from motulator_bearingless import control, model, utils
 
@@ -46,9 +50,13 @@ radial = model.ExternalRotorPosition()  # Fixed radial position
 converter = model.MultiThreePhaseConverter(u_dc=540)  # Two sets by default
 mdl = model.BearinglessDrive(machine, mechanics, radial, converter)
 
-# Control system: the direct force controller and the speed controller
-cfg = control.DirectForceControllerCfg(i_s_max=25, psi_s_min=0.3, sensorless=True)
-force_ctrl = control.DirectForceController(par, cfg)
+# Control system: the references of the four-pole plane are generated using the
+# equivalent three-phase machine, whose current is twice the current of the plane
+reference_gen = control.ReferenceGenerator(
+    utils.fourpole_pars(par), i_s_max=50, psi_s_min=0.3
+)
+observer = control.FluxObserver(par, sensorless=True)
+force_ctrl = control.DirectForceController(par, reference_gen, observer)
 speed_ctrl = control.SpeedController(J=0.05, alpha_s=2 * pi * 4)
 ctrl = control.DirectForceControlSystem(force_ctrl, speed_ctrl)
 
@@ -58,6 +66,7 @@ ctrl.set_force_ref(lambda t: (t > 0.4) * 100 + 1j * (t > 0.6) * 150)
 
 res = model.Simulation(mdl, ctrl).simulate(t_stop=1.2)
 utils.plot(res)
+plt.show()
 ```
 
 The gradient-network maps replace the constant parameters in the same manner as in *motulator*:
@@ -65,16 +74,19 @@ The gradient-network maps replace the constant parameters in the same manner as 
 ```python
 import motulator_bearingless.gradnet as gn
 
-models = "examples/trained_models/"
-current_map = gn.CurrentMapWithHarmonics(
-    gn.load_gradnet(models + "bsyrm_fem_curr_map_harm_softmax_d128.npz")
-)
+path = utils.example_data("bsyrm_fem_curr_map_harm_softmax_d128.npz")
+current_map = gn.CurrentMapWithHarmonics(gn.load_gradnet(path))
 par = model.SpatialSaturatedBearinglessSynchronousMachinePars(0.215, current_map)
 machine = model.BearinglessSynchronousMachine(par)
 
-flux_map = gn.FluxMap(gn.load_gradnet(models + "bsyrm_fem_flux_map_softmax_d128.npz"))
+path = utils.example_data("bsyrm_fem_flux_map_softmax_d128.npz")
+flux_map = gn.FluxMap(gn.load_gradnet(path))
 est_par = control.SaturatedBearinglessSynchronousMachinePars(0.215, psi_s_fcn=flux_map)
-force_ctrl = control.DirectForceController(est_par, cfg)
+reference_gen = control.ReferenceGenerator(
+    utils.fourpole_pars(est_par), i_s_max=50, psi_s_min=0.4
+)
+observer = control.FluxObserver(est_par, sensorless=True)
+force_ctrl = control.DirectForceController(est_par, reference_gen, observer)
 ```
 
 Complete examples, including current-based force control, levitation control, and the magnetic maps, are in the [example gallery](https://aalto-electric-drives.github.io/motulator-bearingless/examples/index.html).
@@ -90,7 +102,7 @@ Complete examples, including current-based force control, levitation control, an
 ## References
 
 1. Das, Martin, Kontodinas, Hinkkanen, "Direct force control of six-phase bearingless synchronous machines," Proc. ICEM, 2026, https://doi.org/10.1109/ICEM68283.2026.11757980
-1. Li, Foissner, Martin, Piippo, Hinkkanen, "Gradient networks for universal magnetic modeling of synchronous machines," 2026, https://arxiv.org/abs/2602.14947
+1. Li, Foissner, Martin, Piippo, Hinkkanen, "Gradient networks for magnetic modeling of synchronous machines," 2026, https://arxiv.org/abs/2602.14947
 
 ## Contributors
 

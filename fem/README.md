@@ -1,6 +1,6 @@
 # Finite-element model and gradient networks
 
-This folder contains the FEMM model of the 2.6-kW six-phase bearingless synchronous reluctance machine, the generation of the dataset, and the training of the gradient networks. The results are in `examples/datasets/` and `examples/trained_models/`, and they are used by the examples. The model, the dataset, and the networks are described in the [documentation](https://aalto-electric-drives.github.io/motulator-bearingless/fem.html).
+This folder contains the FEMM model of the 2.6-kW six-phase bearingless synchronous reluctance machine, the generation of the dataset, and the training of the gradient networks. The results are in `examples/datasets/` and `motulator_bearingless/data/`, and they are used by the examples. The model, the dataset, and the networks are described in the [documentation](https://aalto-electric-drives.github.io/motulator-bearingless/fem.html).
 
 ## Usage
 
@@ -12,7 +12,7 @@ python run_maps.py plan.npz results.txt 7          # Continues an interrupted ru
 python make_dataset.py plan.npz results.txt ../examples/datasets/bsyrm_fem.npz
 python check_model.py boundary mesh symmetry hessian field field.png
 
-M=../examples/trained_models
+M=../motulator_bearingless/data
 D=../examples/datasets/bsyrm_fem.npz
 python train_gradnet.py $D $M/bsyrm_fem_curr_map_harm_softmax_d128.npz --map current --embed 128 --k 6 36 --seed 4
 python train_gradnet.py $D $M/bsyrm_fem_curr_map_softmax_d64.npz --map current --embed 64

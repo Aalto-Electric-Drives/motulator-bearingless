@@ -39,8 +39,8 @@ jobs:
         python -m build
         twine check --strict dist/*
     - name: Install the wheel and run the tests outside the repository
-      # The tests use the trained networks and the dataset of the examples and a script
-      # of the finite-element tools, which are not part of the wheel
+      # The tests use the dataset of the examples and a script of the finite-element
+      # tools, which are not part of the wheel
       run: |
         pip install dist/*.whl pytest
         mkdir "$RUNNER_TEMP/installed"

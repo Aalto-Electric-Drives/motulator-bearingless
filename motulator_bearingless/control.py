@@ -8,11 +8,9 @@ stator coordinates and augmented with a disturbance observer. The stator flux li
 of the two planes are estimated using a state observer in rotor coordinates. The rotor
 angle and the rotor speed are either measured or estimated by the observer. In
 current-based force control, the four-pole plane is controlled by a vector controller
-of motulator, and the radial force reference is converted to the current reference of
-the two-pole plane, which is current-controlled, in the same manner as the common and
-differential modes of multi-three-phase machines are controlled in
-`motulator_multiphase`. In both methods, the rotor displacement is measured, and it can
-be controlled by means of an outer levitation controller.
+of *motulator*, and the radial force reference is converted to the current reference of
+the two-pole plane, which is current-controlled. In both methods, the rotor displacement
+is measured, and it can be controlled by means of an outer levitation controller.
 
 References
 ----------
@@ -33,39 +31,43 @@ References
 from cmath import exp
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from math import inf, isclose, pi, sqrt
-from typing import Any, Protocol
+from math import inf, isclose, nan, pi, sqrt
+from typing import Any
 
 import numpy as np
 from motulator.common.control import (
     PWM,
     ComplexPIController,
     ControlSystem,
+    ConverterReferences,
     DiscreteComplexController,
     PIController,
     TimeSeries,
 )
-from motulator.common.utils import abc2complex
+from motulator.common.utils import abc2complex, get_value, wrap
 from motulator.drive.control.sm import (
+    BaseFluxReferenceGenerator,
+    CurrentController,
     CurrentVectorController,
-    CurrentVectorControllerCfg,
+    DiscreteCurrentController,
     FluxVectorController,
-    FluxVectorControllerCfg,
     ObserverOutputs,
     ReferenceGenerator,
     SpeedController,
+    SpeedFluxObserver,
+    VectorController,
 )
+from motulator.drive.control.sm import Measurements as ThreePhaseMeasurements
+from motulator.drive.control.sm import References as VectorReferences
 
-from motulator_bearingless._helpers import get_value, wrap
 from motulator_bearingless.model import BearinglessDrive
 from motulator_bearingless.utils import (
     J2,
     J_M,
-    BearinglessMagneticModel,
+    BaseBearinglessMachineControlPars,
     BearinglessSynchronousMachinePars,
     SaturatedBearinglessSynchronousMachinePars,
     c2v,
-    fourpole_pars,
     inv_vsd,
     torque,
     v2c,
@@ -74,22 +76,29 @@ from motulator_bearingless.utils import (
 
 __all__ = [
     "BearinglessControlSystem",
-    "BearinglessMagneticModel",
+    "BaseBearinglessMachineControlPars",
     "BearinglessSynchronousMachinePars",
     "CurrentBasedForceControlSystem",
     "CurrentBasedForceController",
+    "CurrentController",
     "CurrentVectorController",
-    "CurrentVectorControllerCfg",
     "DirectForceControlSystem",
     "DirectForceController",
-    "DirectForceControllerCfg",
+    "DiscreteCurrentController",
+    "ExternalReferences",
+    "Feedbacks",
     "FluxObserver",
     "FluxVectorController",
-    "FluxVectorControllerCfg",
     "ForceDisturbanceObserver",
+    "ForceFeedbacks",
+    "ForceReferences",
     "LevitationController",
+    "Measurements",
+    "ReferenceGenerator",
+    "References",
     "SaturatedBearinglessSynchronousMachinePars",
     "SpeedController",
+    "SpeedFluxObserver",
 ]
 
 # Delay compensation factor: computational delay plus half of the sampling period
@@ -132,6 +141,11 @@ class Feedbacks:
     d_M_ab: complex = 0j  # Force disturbance estimate (N/s) in stator coordinates
     tau_M: float = 0.0  # Torque estimate
 
+    @property
+    def w_m(self) -> float:
+        """Electrical angular speed of the four-pole plane."""
+        return 2 * self.w_M
+
 
 @dataclass
 class References:
@@ -145,7 +159,7 @@ class References:
     q_M_ab: complex = 0j  # Rotor displacement reference in stator coordinates
     u_s1: complex = 0j  # Voltage references in rotor coordinates
     u_s2: complex = 0j
-    w_M: float | None = None
+    w_M: float = nan
 
 
 @dataclass
@@ -171,7 +185,7 @@ class Measurements:
 
 # %%
 def aux_vectors(
-    par: BearinglessMagneticModel,
+    par: BaseBearinglessMachineControlPars,
     i_s1: complex,
     i_s2: complex,
     psi_s1: complex,
@@ -181,10 +195,11 @@ def aux_vectors(
     """
     Auxiliary current and flux linkage vectors.
 
-    The auxiliary current `i_a = -i_s + J_M^-1 [(di_s/dpsi_s) J_M psi_s + (di_s/dq_M)
-    J q_M]` defines the torque dynamics, `dtau_M/dt = 3 (J_M i_a)^T dpsi_s/dt`, apart
-    from the displacement-induced term [#Das2026]_. The auxiliary flux linkage is
-    `psi_a = J_M^-1 L_s J_M i_a`, where `L_s` is the incremental inductance matrix.
+    In terms of real vectors, the auxiliary current `i_a = -i_s + J_M^-1 [(di_s/dpsi_s)
+    J_M psi_s + (di_s/dq_M) J q_M]` defines the torque dynamics, `dtau_M/dt = 3 (J_M
+    i_a)^T dpsi_s/dt`, apart from the displacement-induced term [#Das2026]_. The
+    auxiliary flux linkage is `psi_a = J_M^-1 L_s J_M i_a`, where `L_s` is the
+    incremental inductance matrix.
 
     Returns
     -------
@@ -224,12 +239,13 @@ class FluxObserver:
 
     In the sensorless mode, the rotor angle and the rotor speed are estimated using the
     component of the four-pole error signal perpendicular to the auxiliary flux linkage,
-    as in the public observer for synchronous machines [#Hin2018]_. The projection in
-    the four-pole observer gain decouples the flux estimation from the angle estimation.
+    as in the observers of *motulator* for synchronous machines [#Hin2018]_. The
+    projection in the four-pole observer gain decouples the flux estimation from the
+    angle estimation.
 
     Parameters
     ----------
-    par : BearinglessMagneticModel
+    par : BaseBearinglessMachineControlPars
         Machine model parameter estimates.
     zeta : float, optional
         Damping ratio of the estimation-error dynamics, defaults to 0.45.
@@ -242,7 +258,7 @@ class FluxObserver:
 
     def __init__(
         self,
-        par: BearinglessMagneticModel,
+        par: BaseBearinglessMachineControlPars,
         zeta: float = 0.45,
         sensorless: bool = False,
         alpha_o: float = 2 * pi * 100,
@@ -250,6 +266,7 @@ class FluxObserver:
         self.par = par
         self.zeta = zeta
         self.sensorless = sensorless
+        self.alpha_o = alpha_o
         # Critically damped speed and angle estimation
         self.k_theta = 2 * alpha_o
         self.k_w = alpha_o**2
@@ -259,36 +276,44 @@ class FluxObserver:
         self.w_M: float = 0.0
 
     def compute_output(
-        self,
-        u_s1_ab: complex,
-        u_s2_ab: complex,
-        i_s1_ab: complex,
-        i_s2_ab: complex,
-        w_M: float | None,
-        theta_M: float | None,
-        q_M_ab: complex,
+        self, u_c_ab: tuple[complex, complex], meas: Measurements
     ) -> Feedbacks:
         """
         Compute the feedback signals in rotor coordinates.
 
-        In the sensorless mode, the measured rotor speed `w_M` and the measured rotor
-        angle `theta_M` are replaced with their estimates.
+        Parameters
+        ----------
+        u_c_ab : tuple[complex, complex]
+            Realized voltages (V) of the two sets in their own coordinates during the
+            ongoing sampling period.
+        meas : Measurements
+            Measured signals.
+
+        Returns
+        -------
+        Feedbacks
+            Feedback signals, except for the voltages of the control laws.
 
         """
         par = self.par
         if self.sensorless:
             w_M, theta_M = self.w_M, self.theta_M
-        elif w_M is None or theta_M is None:
+        elif meas.w_M is None or meas.theta_M is None:
             raise ValueError("Rotor speed and angle must be provided in sensored mode")
+        else:
+            w_M, theta_M = meas.w_M, meas.theta_M
+        i_s1_ab, i_s2_ab = vsd(*meas.i_c_ab)
+        u_s1_ab, u_s2_ab = vsd(*u_c_ab)
         fbk = Feedbacks(
             w_M=w_M, theta_M=theta_M, psi_s1=self.psi_s1, psi_s2=self.psi_s2
         )
         exp_mj_theta_M = exp(-1j * theta_M)
-        fbk.q_M = exp_mj_theta_M * q_M_ab
+        fbk.q_M_ab = meas.q_M_ab
+        fbk.q_M = exp_mj_theta_M * meas.q_M_ab
         fbk.i_s1 = exp_mj_theta_M * i_s1_ab
         fbk.i_s2 = exp_mj_theta_M**2 * i_s2_ab
-        fbk.u_s1 = exp_mj_theta_M * u_s1_ab
-        fbk.u_s2 = exp_mj_theta_M**2 * u_s2_ab
+        fbk.u_s1_zoh = exp_mj_theta_M * u_s1_ab
+        fbk.u_s2_zoh = exp_mj_theta_M**2 * u_s2_ab
         # Flux map and the estimation error signals
         psi_s1_map, psi_s2_map = par.psi_s(fbk.i_s1, fbk.i_s2, fbk.q_M)
         fbk.e_psi1 = complex(psi_s1_map) - fbk.psi_s1
@@ -309,7 +334,7 @@ class FluxObserver:
         return fbk
 
     def update(self, T_s: float, fbk: Feedbacks) -> None:
-        """Update the flux estimates."""
+        """Update the state estimates."""
         par, zeta, w_M = self.par, self.zeta, fbk.w_M
         # Two-pole plane: complex gain k_1 + j*k_2
         k_1 = zeta * abs(w_M)
@@ -372,60 +397,6 @@ class ForceDisturbanceObserver:
 
 
 # %%
-@dataclass(kw_only=True)
-class DirectForceControllerCfg:
-    """
-    Direct force controller configuration.
-
-    Parameters
-    ----------
-    i_s_max : float
-        Maximum current (A) of the four-pole plane.
-    psi_s_min : float
-        Minimum flux magnitude (Vs) of the four-pole plane, i.e., the bias flux for the
-        force production.
-    psi_s_max : float, optional
-        Maximum flux magnitude (Vs) of the four-pole plane, defaults to `inf`.
-    k_u : float, optional
-        Voltage utilization factor of the field weakening, defaults to 0.95.
-    k_mtpv : float, optional
-        Margin of the maximum-torque-per-volt limit, defaults to 0.9.
-    alpha_f : float, optional
-        Force-control bandwidth (rad/s), defaults to 2*pi*300.
-    alpha_i : float, optional
-        Integral-action bandwidth (rad/s) of the force control, i.e., the bandwidth of
-        the force disturbance observer, defaults to 2*pi*30. The observer is disabled
-        if the value is zero.
-    alpha_psi : float, optional
-        Flux-control bandwidth (rad/s), defaults to 2*pi*200.
-    alpha_tau : float, optional
-        Torque-control bandwidth (rad/s), defaults to 2*pi*200.
-    zeta : float, optional
-        Damping ratio of the flux observer, defaults to 0.45.
-    sensorless : bool, optional
-        If True, the rotor angle and the rotor speed are estimated, defaults to False.
-    alpha_o : float, optional
-        Speed-estimation pole (rad/s) in the sensorless mode, defaults to 2*pi*100.
-    T_s : float, optional
-        Sampling period (s), defaults to 125e-6.
-
-    """
-
-    i_s_max: float
-    psi_s_min: float
-    psi_s_max: float = inf
-    k_u: float = 0.95
-    k_mtpv: float = 0.9
-    alpha_f: float = 2 * pi * 300
-    alpha_i: float = 2 * pi * 30
-    alpha_psi: float = 2 * pi * 200
-    alpha_tau: float = 2 * pi * 200
-    zeta: float = 0.45
-    sensorless: bool = False
-    alpha_o: float = 2 * pi * 100
-    T_s: float = 125e-6
-
-
 class DirectForceController:
     """
     Direct radial force and torque controller.
@@ -443,49 +414,58 @@ class DirectForceController:
 
     Parameters
     ----------
-    par : BearinglessMagneticModel
+    par : BaseBearinglessMachineControlPars
         Machine model parameter estimates.
-    cfg : DirectForceControllerCfg
-        Configuration.
+    reference_gen : BaseFluxReferenceGenerator
+        Flux and torque reference generator of the four-pole plane, e.g.,
+        :class:`~motulator.drive.control.sm.ReferenceGenerator`, configured with the
+        parameters of the equivalent three-phase machine, see
+        :func:`~motulator_bearingless.utils.fourpole_pars`. The current of this machine
+        is twice the current of the four-pole plane.
+    observer : FluxObserver, optional
+        Flux observer, defaults to a sensored :class:`FluxObserver`.
+    alpha_f : float, optional
+        Force-control bandwidth (rad/s), defaults to 2*pi*300.
+    alpha_i : float, optional
+        Integral-action bandwidth (rad/s) of the force control, i.e., the bandwidth of
+        the force disturbance observer, defaults to 2*pi*30. The observer is disabled
+        if the value is zero.
+    alpha_psi : float, optional
+        Flux-control bandwidth (rad/s), defaults to 2*pi*200.
+    alpha_tau : float, optional
+        Torque-control bandwidth (rad/s), defaults to 2*pi*200.
+    T_s : float, optional
+        Sampling period (s), defaults to 125e-6.
 
     """
 
     def __init__(
-        self, par: BearinglessMagneticModel, cfg: DirectForceControllerCfg
+        self,
+        par: BaseBearinglessMachineControlPars,
+        reference_gen: BaseFluxReferenceGenerator,
+        observer: FluxObserver | None = None,
+        alpha_f: float = 2 * pi * 300,
+        alpha_i: float = 2 * pi * 30,
+        alpha_psi: float = 2 * pi * 200,
+        alpha_tau: float = 2 * pi * 200,
+        T_s: float = 125e-6,
     ) -> None:
         self.par = par
-        self.cfg = cfg
-        self.observer = FluxObserver(par, cfg.zeta, cfg.sensorless, cfg.alpha_o)
-        self.disturbance_observer = ForceDisturbanceObserver(cfg.alpha_i)
-        # The current of the equivalent three-phase machine is twice that of the plane.
-        # The current reference is not used, so its tracking bandwidth is zero.
-        self.reference_gen = ReferenceGenerator(
-            fourpole_pars(par),
-            2 * cfg.i_s_max,
-            cfg.psi_s_min,
-            cfg.psi_s_max,
-            cfg.k_u,
-            cfg.k_mtpv,
-            0.0,
-        )
+        self.reference_gen = reference_gen
+        self.observer = FluxObserver(par) if observer is None else observer
+        self.disturbance_observer = ForceDisturbanceObserver(alpha_i)
+        self.alpha_f, self.alpha_i = alpha_f, alpha_i
+        self.alpha_psi, self.alpha_tau = alpha_psi, alpha_tau
+        self.T_s = T_s
         # Workspace variables for the update method
         self._G_1 = np.zeros((2, 2))
         self._d_q = np.zeros(2)
 
     def get_feedback(
-        self,
-        u_s1_ab: complex,
-        u_s2_ab: complex,
-        i_s1_ab: complex,
-        i_s2_ab: complex,
-        w_M: float | None,
-        theta_M: float | None,
-        q_M_ab: complex,
+        self, u_c_ab: tuple[complex, complex], meas: Measurements
     ) -> Feedbacks:
         """Get the feedback signals."""
-        fbk = self.observer.compute_output(
-            u_s1_ab, u_s2_ab, i_s1_ab, i_s2_ab, w_M, theta_M, q_M_ab
-        )
+        fbk = self.observer.compute_output(u_c_ab, meas)
         fbk.d_M_ab = self.disturbance_observer.compute_output(fbk.f_M_ab)
         return fbk
 
@@ -493,13 +473,13 @@ class DirectForceController:
         """
         Force matrix and the known displacement-induced term.
 
-        The force dynamics in rotor coordinates are `df_M/dt = -3*G_1*e_1 - 3*G_2*e_2 +
-        (df_M/dq_M)*dq_M/dt`, where `G_h = (di_sh/dq_M)^T` and `df_M/dq_M` are evaluated
-        at constant flux linkages. The cross term `-3*G_2*e_2` is neglected. It does not
-        vanish even at a centric rotor with linear magnetics, since `G_2` is
-        proportional to the two-pole current. The displacement derivative is `dq_M/dt =
-        v_M - j*w_M*q_M`, where the lateral velocity `v_M` of the rotor is zero unless
-        its estimate is available from the levitation controller.
+        In terms of real vectors, the force dynamics in rotor coordinates are `df_M/dt =
+        -3*G_1*e_1 - 3*G_2*e_2 + (df_M/dq_M)*dq_M/dt`, where `G_h = (di_sh/dq_M)^T` and
+        `df_M/dq_M` are evaluated at constant flux linkages. The cross term `-3*G_2*e_2`
+        is neglected. It does not vanish even at a centric rotor with linear magnetics,
+        since `G_2` is proportional to the two-pole current. The displacement derivative
+        is `dq_M/dt = v_M - j*w_M*q_M`, where the lateral velocity `v_M` of the rotor is
+        zero unless its estimate is available from the levitation controller.
 
         """
         par = self.par
@@ -528,7 +508,7 @@ class DirectForceController:
         det = G_1[0, 0] * G_1[1, 1] - G_1[0, 1] * G_1[1, 0]
         if np.max(np.abs(G_1)) < G_MIN or abs(det) < 1e-12 * np.sum(G_1**2):
             return 0j
-        d_f_M_ab = self.cfg.alpha_f * (f_M_ab_ref - fbk.f_M_ab) - fbk.d_M_ab
+        d_f_M_ab = self.alpha_f * (f_M_ab_ref - fbk.f_M_ab) - fbk.d_M_ab
         d_f_M = exp(-1j * fbk.theta_M) * d_f_M_ab - 1j * fbk.w_M * fbk.f_M
         e_1 = -np.linalg.solve(G_1, c2v(d_f_M) - d_q) / 3
         return complex(v2c(e_1)[0])
@@ -539,12 +519,11 @@ class DirectForceController:
         """
         Flux-vector control law of the four-pole plane.
 
-        Apart from the displacement-induced term, the torque dynamics are `dtau_M/dt =
-        3*(J*i_a1)^T*e_1 + 6*(J*i_a2)^T*e_2`, see `aux_vectors`. The term of the
-        two-pole input `e_1` is neglected.
+        Apart from the displacement-induced term, the torque dynamics are, in terms of
+        real vectors, `dtau_M/dt = 3*(J*i_a1)^T*e_1 + 6*(J*i_a2)^T*e_2`, see
+        `aux_vectors`. The term of the two-pole input `e_1` is neglected.
 
         """
-        cfg = self.cfg
         psi_s2, i_a2 = fbk.psi_s2, fbk.i_a2
         c = (i_a2 * psi_s2.conjugate()).real  # Positive in the feasible region
         if c > 0:
@@ -554,17 +533,16 @@ class DirectForceController:
             t_psi, t_tau = 1, 0
         e_psi = psi_s_ref - abs(psi_s2)
         e_tau = tau_M_ref - fbk.tau_M
-        return cfg.alpha_psi * e_psi * t_psi + cfg.alpha_tau * e_tau * t_tau
+        return self.alpha_psi * e_psi * t_psi + self.alpha_tau * e_tau * t_tau
 
     def compute_output(
         self, tau_M_ref: float, f_M_ab_ref: complex, fbk: Feedbacks
     ) -> References:
         """Compute the references."""
         par = self.par
-        ref = References(T_s=self.cfg.T_s, f_M_ab=f_M_ab_ref)
-        ref.psi_s, ref.tau_M = self.reference_gen.compute_flux_and_torque_refs(
-            tau_M_ref, 2 * fbk.w_M, fbk.u_dc
-        )
+        ref = References(T_s=self.T_s, f_M_ab=f_M_ab_ref)
+        ref_s2 = self.reference_gen.compute_flux_and_torque_refs(tau_M_ref, fbk)
+        ref.psi_s, ref.tau_M = ref_s2.psi_s, ref_s2.tau_M
         self._G_1, self._d_q = self._force_matrices(fbk)
         e_1 = self._force_control(f_M_ab_ref, fbk, self._G_1, self._d_q)
         e_2 = self._flux_torque_control(ref.psi_s, ref.tau_M, fbk)
@@ -575,6 +553,7 @@ class DirectForceController:
     def update(self, ref: References, fbk: Feedbacks) -> None:
         """Update the states."""
         self.observer.update(ref.T_s, fbk)
+        self.reference_gen.update(ref, fbk)
         # Model-based part of the force derivative, using the realized voltage and the
         # force matrices of compute_output
         par, G_1, d_q = self.par, self._G_1, self._d_q
@@ -642,22 +621,15 @@ class LevitationController:
 
 
 # %%
-class BaseReferences(Protocol):
-    """Reference signals required by the control system base class."""
-
-    T_s: float
-    d_abc: Sequence[float]
-
-
-class BearinglessControlSystem[Ref: BaseReferences, Fbk](
+class BearinglessControlSystem[Ref: ConverterReferences, Fbk](
     ControlSystem[BearinglessDrive, Measurements, Ref, Fbk]
 ):
     """
     Base class of the bearingless control systems.
 
     This class implements the parts common to the bearingless control systems: the
-    measurements, the modulators of the two sets, and the external references. The
-    speed and torque references work as in the public `VectorControlSystem`. In the
+    measurements, the modulators of the two sets, and the external references. The speed
+    and torque references work as in the vector control system of *motulator*. In the
     force-control mode, the radial force reference is given externally, and in the
     levitation-control mode, the levitation controller gives the force reference based
     on the displacement reference. Subclasses implement `get_feedback`,
@@ -670,6 +642,8 @@ class BearinglessControlSystem[Ref: BaseReferences, Fbk](
         Speed controller. If None, torque-control mode is used.
     levitation_ctrl : LevitationController | None
         Levitation controller. If None, force-control mode is used.
+    pwms : Sequence[PWM], optional
+        PWM of each set, defaults to `PWM()` for each set.
 
     """
 
@@ -677,11 +651,12 @@ class BearinglessControlSystem[Ref: BaseReferences, Fbk](
         self,
         speed_ctrl: SpeedController | PIController | None,
         levitation_ctrl: LevitationController | None,
+        pwms: Sequence[PWM] | None = None,
     ) -> None:
         super().__init__()
         self.speed_ctrl = speed_ctrl
         self.levitation_ctrl = levitation_ctrl
-        self.pwms = [PWM(), PWM()]
+        self.pwms = [PWM(), PWM()] if pwms is None else list(pwms)
         self.ext_ref = ExternalReferences()
 
     def set_speed_ref(self, ref_fcn: float | Callable[[float], float]) -> None:
@@ -756,26 +731,30 @@ class BearinglessControlSystem[Ref: BaseReferences, Fbk](
         )
 
     def get_command(self, ref: Ref) -> tuple[float, Sequence[float]]:
-        """Extract the sampling period and the duty ratios from the references."""
+        """
+        Extract the sampling period and the duty ratios from the references.
+
+        NaN duty ratios, e.g., due to a reference that is not given, stop the
+        simulation.
+
+        """
+        if np.isnan(ref.d_abc).any():
+            raise FloatingPointError("the duty ratios are NaN")
         return ref.T_s, ref.d_abc
 
     def _realized_voltages(
         self, meas: Measurements
     ) -> tuple[tuple[complex, complex], tuple[complex, complex]]:
-        """Realized voltages of the two planes in stator coordinates, those of the
-        ongoing sampling period and those averaged over the previous and ongoing
-        periods."""
-        u_zoh, u_c_ab = zip(
-            *(
-                pwm.get_realized_voltages(i, meas.u_dc)
-                for pwm, i in zip(self.pwms, meas.i_c_ab, strict=True)
-            ),
-            strict=True,
+        """Realized voltages of the two sets, those of the ongoing sampling period and
+        those averaged over the previous and ongoing periods."""
+        (u_1_zoh, u_1), (u_2_zoh, u_2) = (
+            pwm.get_realized_voltages(i, meas.u_dc)
+            for pwm, i in zip(self.pwms, meas.i_c_ab, strict=True)
         )
-        return vsd(*u_zoh), vsd(*u_c_ab)
+        return (u_1_zoh, u_2_zoh), (u_1, u_2)
 
-    def _compute_torque_ref(self, w_M: float) -> tuple[float | None, float]:
-        """Speed reference (None in torque-control mode) and torque reference."""
+    def _compute_torque_ref(self, w_M: float) -> tuple[float, float]:
+        """Speed reference (NaN in torque-control mode) and torque reference."""
         ext_ref = self.ext_ref
         if self.speed_ctrl is not None:  # Speed-control mode
             if ext_ref.w_M is None:
@@ -784,7 +763,7 @@ class BearinglessControlSystem[Ref: BaseReferences, Fbk](
             return w_M_ref, self.speed_ctrl.compute_output(w_M_ref, w_M)
         if ext_ref.tau_M is None:  # Torque-control mode
             raise ValueError("Torque reference must be set")
-        return None, get_value(ext_ref.tau_M, self.t)
+        return nan, get_value(ext_ref.tau_M, self.t)
 
     def _compute_force_ref(self) -> tuple[complex, complex]:
         """Displacement reference and radial force reference in stator coordinates."""
@@ -830,6 +809,8 @@ class DirectForceControlSystem(BearinglessControlSystem[References, Feedbacks]):
         Speed controller. If None (default), torque-control mode is used.
     levitation_ctrl : LevitationController | None, optional
         Levitation controller. If None (default), force-control mode is used.
+    pwms : Sequence[PWM], optional
+        PWM of each set, defaults to `PWM()` for each set.
 
     """
 
@@ -838,22 +819,19 @@ class DirectForceControlSystem(BearinglessControlSystem[References, Feedbacks]):
         force_ctrl: DirectForceController,
         speed_ctrl: SpeedController | PIController | None = None,
         levitation_ctrl: LevitationController | None = None,
+        pwms: Sequence[PWM] | None = None,
     ) -> None:
-        super().__init__(speed_ctrl, levitation_ctrl)
+        super().__init__(speed_ctrl, levitation_ctrl, pwms)
         self.force_ctrl = force_ctrl
 
     def get_feedback(self, meas: Measurements) -> Feedbacks:
         """Get the feedback signals."""
-        (u_s1_zoh, u_s2_zoh), (u_s1_ab, u_s2_ab) = self._realized_voltages(meas)
-        i_s1_ab, i_s2_ab = vsd(*meas.i_c_ab)
-        fbk = self.force_ctrl.get_feedback(
-            u_s1_ab, u_s2_ab, i_s1_ab, i_s2_ab, meas.w_M, meas.theta_M, meas.q_M_ab
-        )
-        # Voltages of the ongoing sampling period for the flux observer
-        fbk.u_s1_zoh = exp(-1j * fbk.theta_M) * u_s1_zoh
-        fbk.u_s2_zoh = exp(-2j * fbk.theta_M) * u_s2_zoh
+        u_c_ab_zoh, u_c_ab = self._realized_voltages(meas)
+        fbk = self.force_ctrl.get_feedback(u_c_ab_zoh, meas)
+        u_s1_ab, u_s2_ab = vsd(*u_c_ab)
+        fbk.u_s1 = exp(-1j * fbk.theta_M) * u_s1_ab
+        fbk.u_s2 = exp(-2j * fbk.theta_M) * u_s2_ab
         fbk.u_dc = meas.u_dc
-        fbk.q_M_ab = meas.q_M_ab
         if self.levitation_ctrl is not None:
             fbk.v_M_ab = self.levitation_ctrl.v_M_ab
             fbk.f_ext_ab = self.levitation_ctrl.f_ext_ab
@@ -883,47 +861,6 @@ class DirectForceControlSystem(BearinglessControlSystem[References, Feedbacks]):
 
 
 # %%
-class VectorReferences(BaseReferences, Protocol):
-    """Reference signals of the vector controllers of motulator."""
-
-    tau_M: float  # Torque reference
-    psi_s: float  # Stator flux magnitude reference
-    u_s: complex  # Stator voltage reference
-    u_s_lim: complex  # Limited voltage reference (set by the control system)
-    w_M: float | None  # Speed reference (set by the control system)
-
-
-class VectorController(Protocol):
-    """Interface of the vector controllers of motulator for synchronous machines."""
-
-    sensorless: bool
-    k_comp: float  # Angle-advance factor
-
-    def get_feedback(
-        self,
-        u_s_ab: complex,
-        i_s_ab: complex,
-        w_M_meas: float | None,
-        theta_M_meas: float | None,
-    ) -> ObserverOutputs:
-        """Get feedback signals from measurements."""
-        ...
-
-    def compute_output(
-        self, tau_M_ref: float, fbk: ObserverOutputs
-    ) -> VectorReferences:
-        """Compute control output from feedback signals."""
-        ...
-
-    def update(self, ref: Any, fbk: ObserverOutputs) -> None:
-        """Update controller states."""
-        ...
-
-    def post_process(self, ts: TimeSeries) -> None:
-        """Post-process controller outputs."""
-        ...
-
-
 @dataclass
 class ForceFeedbacks:
     """Feedback signals of the force control in controller coordinates."""
@@ -953,13 +890,12 @@ class CurrentBasedForceController:
     Current-based radial force controller of the two-pole plane.
 
     The radial force reference is converted to the current reference of the two-pole
-    plane, and the current is controlled by a complex-vector PI controller, in the same
-    manner as the differential-mode currents of multi-three-phase machines are
-    controlled in `motulator_multiphase`. The two-pole plane is modeled as a
-    resistive-inductive circuit with the inductance `L_1`, and its current is controlled
-    in the coordinates of the vector controller of the four-pole plane. In these
-    coordinates, the force-producing current is constant in the steady state, and the
-    radial force in stator coordinates is given by the linear force model [#Sok2019]_::
+    plane, and the current is controlled by a complex-vector PI controller. The two-pole
+    plane is modeled as a resistive-inductive circuit with the inductance `L_1`, and its
+    current is controlled in the coordinates of the vector controller of the four-pole
+    plane. In these coordinates, the force-producing current is constant in the steady
+    state, and the radial force in stator coordinates is given by the linear force model
+    [#Sok2019]_::
 
         f_M_ab = 3*k*conj(i_s1)    k = m_d*i_s2d + 1j*m_q*i_s2q
 
@@ -998,19 +934,20 @@ class CurrentBasedForceController:
         T_s: float | None = None,
     ) -> None:
         self.par = par
+        alpha_i = alpha_c if alpha_i is None else alpha_i
+        self.alpha_c, self.alpha_i = alpha_c, alpha_i
         self.i_s1_max = i_s1_max
         self.T_s = T_s
         self.discrete = T_s is not None
         self.current_ctrl: ComplexPIController | DiscreteComplexController
         if T_s is None:
-            alpha_i = alpha_c if alpha_i is None else alpha_i
             k_p, k_i = alpha_c + alpha_i, alpha_c * alpha_i
             self.current_ctrl = ComplexPIController(k_p, k_i, alpha_c)
         else:
             self.current_ctrl = DiscreteComplexController(alpha_c, T_s)
 
     def _force_constant(self, i_s2: complex) -> complex:
-        """Force constant `k` (N/A per 3) of the linear force model."""
+        """Force constant `k` (N/A) of the linear force model."""
         return self.par.m_d * i_s2.real + 1j * self.par.m_q * i_s2.imag
 
     def get_feedback(
@@ -1083,16 +1020,15 @@ class CurrentBasedForceControlSystem(
     """
     Current-based force control system for six-phase bearingless machine drives.
 
-    The four-pole plane is controlled by a vector controller of motulator for
+    The four-pole plane is controlled by a vector controller of *motulator* for
     synchronous machines, configured with the parameters of the equivalent three-phase
     machine, see :func:`~motulator_bearingless.utils.fourpole_pars`. The feedback
     signals of the vector controller are the voltage of the four-pole plane and twice
-    its current, i.e., the sum of the set currents, cf. the common mode of
-    multi-three-phase machines in `motulator_multiphase`. The two-pole plane is
-    controlled by the current-based force controller in the coordinates of the vector
-    controller, cf. the differential mode. Both planes rotate at the same electrical
+    its current, i.e., the sum of the set currents. The two-pole plane is controlled by
+    the current-based force controller in the coordinates of the vector controller. Both
+    planes rotate at the same electrical
     angular speed in stator coordinates, so the angle advance `k_comp*T_s*w_c` of the
-    voltage references is common to them, as in the public `VectorControlSystem`. The
+    voltage references is common to them, as in the control systems of *motulator*. The
     reference modes are described in :class:`BearinglessControlSystem`.
 
     The feedback and reference signals of the vector controller are logged in the
@@ -1104,7 +1040,7 @@ class CurrentBasedForceControlSystem(
 
     Parameters
     ----------
-    vector_ctrl : VectorController
+    inner_ctrl : VectorController
         Vector controller of the four-pole plane, configured with the parameters of the
         equivalent three-phase machine.
     force_ctrl : CurrentBasedForceController
@@ -1113,25 +1049,28 @@ class CurrentBasedForceControlSystem(
         Speed controller. If None (default), torque-control mode is used.
     levitation_ctrl : LevitationController | None, optional
         Levitation controller. If None (default), force-control mode is used.
+    pwms : Sequence[PWM], optional
+        PWM of each set, defaults to `PWM()` for each set.
 
     """
 
     def __init__(
         self,
-        vector_ctrl: VectorController,
+        inner_ctrl: VectorController,
         force_ctrl: CurrentBasedForceController,
         speed_ctrl: SpeedController | PIController | None = None,
         levitation_ctrl: LevitationController | None = None,
+        pwms: Sequence[PWM] | None = None,
     ) -> None:
-        super().__init__(speed_ctrl, levitation_ctrl)
-        if force_ctrl.discrete and vector_ctrl.k_comp != 0:
+        super().__init__(speed_ctrl, levitation_ctrl, pwms)
+        if force_ctrl.discrete and inner_ctrl.k_comp != 0:
             raise ValueError(
                 "The direct discrete-time force controller requires a direct "
                 "discrete-time vector controller (k_comp = 0)"
             )
-        self.vector_ctrl = vector_ctrl
+        self.inner_ctrl = inner_ctrl
         self.force_ctrl = force_ctrl
-        self.k_comp = vector_ctrl.k_comp
+        self.k_comp = inner_ctrl.k_comp
         self.force_fbk = ForceFeedbacks()
         self.force_ref = ForceReferences()
 
@@ -1140,14 +1079,15 @@ class CurrentBasedForceControlSystem(
         i_s1_ab, i_s2_ab = vsd(*meas.i_c_ab)
         # The observer uses the voltage of the ongoing sampling period, while the
         # control laws use the voltage averaged over the previous and ongoing periods
-        (_, u_s2_ab_zoh), (u_s1_ab, u_s2_ab) = self._realized_voltages(meas)
+        u_c_ab_zoh, u_c_ab = self._realized_voltages(meas)
+        _, u_s2_ab_zoh = vsd(*u_c_ab_zoh)
+        u_s1_ab, u_s2_ab = vsd(*u_c_ab)
         # The equivalent machine of the four-pole plane carries the sum of the set
-        # currents. The rotor speed and angle are not used in the sensorless mode.
-        if self.vector_ctrl.sensorless:
-            w_M, theta_M = None, None
-        else:
-            w_M, theta_M = meas.w_M, meas.theta_M
-        fbk = self.vector_ctrl.get_feedback(u_s2_ab_zoh, 2 * i_s2_ab, w_M, theta_M)
+        # currents
+        fbk: Any = self.inner_ctrl.get_feedback(
+            u_s2_ab_zoh,
+            ThreePhaseMeasurements(2 * i_s2_ab, meas.u_dc, meas.w_M, meas.theta_M),
+        )
         fbk.u_s = exp(-1j * fbk.theta_c) * u_s2_ab
         fbk.u_dc = meas.u_dc
         self.force_fbk = self.force_ctrl.get_feedback(
@@ -1162,20 +1102,19 @@ class CurrentBasedForceControlSystem(
         """Compute the controller output."""
         w_M_ref, tau_M_ref = self._compute_torque_ref(fbk.w_M)
         q_M_ab_ref, f_M_ab_ref = self._compute_force_ref()
-        ref = self.vector_ctrl.compute_output(tau_M_ref, fbk)
+        ref = self.inner_ctrl.compute_output(tau_M_ref, fbk)
         ref.w_M = w_M_ref
         force_ref = self.force_ctrl.compute_output(f_M_ab_ref, self.force_fbk)
         force_ref.q_M_ab = q_M_ab_ref
         # Angle-advanced voltage references in stator coordinates
-        rot = exp(1j * (fbk.theta_c + self.k_comp * ref.T_s * fbk.w_c))
+        exp_j_theta = exp(1j * (fbk.theta_c + self.k_comp * ref.T_s * fbk.w_c))
         ref.d_abc = self._modulate(
-            ref.T_s, rot * force_ref.u_s1, rot * ref.u_s, fbk.u_dc
+            ref.T_s, exp_j_theta * force_ref.u_s1, exp_j_theta * ref.u_s, fbk.u_dc
         )
-        # Limited voltages in the controller coordinates
+        # Limited voltages in the controller coordinates, without the angle advance
         u_s1_lim_ab, u_s2_lim_ab = vsd(*[pwm.limited_voltage for pwm in self.pwms])
-        exp_mj_theta_c = exp(-1j * fbk.theta_c)
-        ref.u_s_lim = exp_mj_theta_c * u_s2_lim_ab
-        force_ref.u_s1_lim = exp_mj_theta_c * u_s1_lim_ab
+        ref.u_s_lim = exp_j_theta.conjugate() * u_s2_lim_ab
+        force_ref.u_s1_lim = exp_j_theta.conjugate() * u_s1_lim_ab
         self.force_ref = force_ref
         return ref
 
@@ -1188,7 +1127,7 @@ class CurrentBasedForceControlSystem(
     def update(self, ref: VectorReferences, fbk: ObserverOutputs) -> None:
         """Update the controller states."""
         super().update(ref, fbk)
-        self.vector_ctrl.update(ref, fbk)
+        self.inner_ctrl.update(ref, fbk)
         self.force_ctrl.update(ref.T_s, self.force_ref, self.force_fbk, fbk.w_c)
         self._update_outer_controllers(
             ref.T_s, ref.tau_M, self.force_fbk.q_M_ab, self.force_fbk.f_M_ab
@@ -1197,7 +1136,9 @@ class CurrentBasedForceControlSystem(
     def post_process(self) -> TimeSeries:
         """Extend the post-process method."""
         ts = super().post_process()
-        self.vector_ctrl.post_process(ts)
+        if ts.t.size == 0:
+            return ts
+        self.inner_ctrl.post_process(ts)
         # Merge the force control signals into the feedback and reference groups
         for group, name in ((ts.fbk, "force_fbk"), (ts.ref, "force_ref")):
             for key, value in vars(getattr(ts, name)).items():
